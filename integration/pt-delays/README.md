@@ -15,9 +15,10 @@ with one route per direction, it has alternatives between routes and transfers. 
 Each stop has a loop link `<stop>_stop` at its node, which carries the stop facility and the activities of the
 persons there, so all walks take 0 s. Only transit runs on the network.
 
-The inputs in `input/` come unchanged from `matsim_rust/assets/pt_delays/` on the matsim-rust branch
-`ph/pt-delays-scenario`, where a Rust test runs the base case. The Rust config, the scoring parameters of Rust and the
-expected events of that test are still there; this directory has no `process-compose.yml` yet.
+The network, schedule, vehicles and plans in `input/` come unchanged from `matsim_rust/assets/pt_delays/` on the
+matsim-rust branch `ph/pt-delays-scenario`, where Rust tests run the base case and the delay variants. The contract
+test below adds `transit_schedule.local_0800_late.xml`, `sim-config.yml` and `scoring-parameters.yml` (the latter
+from matsim-rust).
 
 ## Schedule
 
@@ -75,5 +76,25 @@ In matsim-rust, the same variants run in the simulation (`tests/simulation/pt_de
 route as the attribute `delays` of the departure: a `java.lang.String` with a JSON array of objects with `stopIndex`
 (position of the stop in the route, from 0), `arrivalDelayOffset` and `departureDelayOffset` (whole seconds, optional,
 0 by default), e.g. `[{"stopIndex":0,"departureDelayOffset":120}]`. Only the drivers of `StopDelayDriverAgentSource`,
-which the test adds to the controller, carry them out. The persons follow their plans there; they do not ask the router
-yet.
+which the test adds to the controller, carry them out. The persons follow their plans there; they do not ask the router.
+
+## Contract test of the simulation and the router
+
+`process-compose.yml` runs the Rust simulation and this router as separate processes, with the real gRPC messages (see
+`../README.md` and the header of the file for the command):
+
+- **Router:** `input/router-config.xml` with `useTimetableUpdates` and the schedule without delays. It learns about the
+  delay only from the timetable stream.
+- **Simulation:** matsim-rust's `local_qsim_timetable_routing` with `input/sim-config.yml`: one partition, and
+  `local_0800` leaves suburb 5 min late (`input/transit_schedule.local_0800_late.xml`, the variant `local_0800_late`),
+  so `local_0802` has to stay behind it. The simulation sends snapshot 0, the start of iteration 0 and a delta every
+  60 s. Each person asks 600 s before its pt trip for a route on the snapshot of 120 s before the trip and replaces the
+  trip with the answer.
+- **Check:** the run fails if the router does not start, if the simulation fails, or if its events differ from
+  `expected/events/`. The simulation fails if the router rejects a request or breaks off the timetable stream, for
+  example because a delta lets a departure overtake another of its route.
+
+The routes that the router returns equal the plans: the persons ask before the delay can be observed, or the delay
+does not change their best route. So the events equal those of the Rust test `local_0800_late` in matsim-rust
+(`assets/pt_delays/expected_events_local_0800_late`), apart from the order of two events at the same time, which
+`compare_events` ignores. How delays change the routes of passengers is a later step.

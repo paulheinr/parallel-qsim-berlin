@@ -1,0 +1,63 @@
+# Integration scenario pt-delays: the contract test of the Rust simulation and the Java router with timetable
+# updates. local_0800 leaves suburb 5 min late; the simulation streams its timetable snapshots to the router
+# (interval 60 s), and the persons ask it 600 s before their pt trips for a route on the snapshot of 120 s before
+# the trip. See README.md and ../README.md. Run from the repository root:
+#
+#   ROUTER_JAR=... SIM_BIN=<matsim-rust>/target/release/local_qsim_timetable_routing COMPARE_BIN=... \
+#     process-compose --no-server up -t=false -f integration/pt-delays/process-compose.yml
+#
+# SIM_BIN is matsim-rust's local_qsim_timetable_routing here, not local_qsim_routing as in pt-tutorial-dummy. The exit
+# code is that of compare: 0 if the events equal expected/events, else not 0 (also if the router or the simulation
+# fails; the simulation fails if the router breaks off the timetable stream).
+
+disable_env_expansion: true
+
+processes:
+  router:
+    command: |
+      if [ ! -f "${ROUTER_JAR:-}" ]; then
+        echo 'Set ROUTER_JAR to the executable JAR built by ./mvnw package.' >&2
+        exit 1
+      fi
+      exec java -Dmatsim.preferLocalDtds=true -jar "$ROUTER_JAR" \
+        --config integration/pt-delays/input/router-config.xml \
+        --threads 1 --port 50051 --output output/integration/pt-delays/router
+    readiness_probe:
+      exec:
+        command: >-
+          grpcurl -plaintext -max-time 2 localhost:50051 grpc.health.v1.Health/Check
+          | grep -Eq '"status"[[:space:]]*:[[:space:]]*"SERVING"'
+      period_seconds: 1
+      timeout_seconds: 3
+      failure_threshold: 60
+    availability:
+      restart: exit_on_failure
+    shutdown:
+      signal: 15
+      timeout_seconds: 15
+
+  sim:
+    command: |
+      if [ ! -x "${SIM_BIN:-}" ]; then
+        echo "Set SIM_BIN to matsim-rust's local_qsim_timetable_routing binary." >&2
+        exit 1
+      fi
+      exec "$SIM_BIN" --config integration/pt-delays/input/sim-config.yml --router-ip http://localhost:50051 \
+        --interval 60 --information-delay 120 --horizon 600
+    depends_on:
+      router:
+        condition: process_healthy
+
+  compare:
+    command: |
+      if [ ! -x "${COMPARE_BIN:-}" ]; then
+        echo "Set COMPARE_BIN to matsim-rust's compare_events binary." >&2
+        exit 1
+      fi
+      exec "$COMPARE_BIN" integration/pt-delays/expected/events output/integration/pt-delays/sim/output_events
+    depends_on:
+      sim:
+        condition: process_completed_successfully
+    availability:
+      exit_on_end: true
+      exit_on_skipped: true

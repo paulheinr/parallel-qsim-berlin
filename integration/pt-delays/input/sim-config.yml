@@ -1,0 +1,37 @@
+# Simulation config of the integration scenario pt-delays (see ../README.md): local_0800 leaves suburb 5 min late
+# (transit_schedule.local_0800_late.xml), the simulation streams its timetable snapshots to the router of
+# router-config.xml, and the persons ask it for their pt trips. Paths without ./ are relative to this file, the output
+# directory is relative to the repository root, where process-compose runs.
+modules:
+  scoring:
+    type: Scoring
+    scoring_parameters_path: scoring-parameters.yml
+  network:
+    type: Network
+    path: network.xml
+  population:
+    type: Population
+    path: plans.xml
+  vehicles:
+    type: Vehicles
+    path: vehicles.xml
+  transit:
+    type: Transit
+    schedule_path: transit_schedule.local_0800_late.xml
+    vehicles_path: transit_vehicles.xml
+    simulation: ScheduleBasedTeleportation
+  partitioning:
+    type: Partitioning
+    num_parts: 1
+    method: !Metis
+      vertex_weight:
+        - Constant
+  output:
+    type: Output
+    overwrite_files: DeleteDirectoryIfExists
+    output_dir: ./output/integration/pt-delays/sim
+    write_events: File
+    compression_type: XmlZst
+  controller:
+    type: Controller
+    last_iteration: 0

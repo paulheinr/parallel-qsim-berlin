@@ -28,5 +28,10 @@ CI: the job `integration` in `.github/workflows/ci.yml`. To add a scenario, add 
 checkouts and has no reference events). Run `process-compose up -f integration/berlin/process-compose.yml` from the
 repository root; the defaults are in its header.
 
-`pt-delays/` is no such scenario yet either: a small transit scenario with transfers for timetable updates, without
-`process-compose.yml` and reference events. So far only the Java test `PtDelaysServerTest` uses it; see its README.
+`pt-delays/` is the contract test of the simulation and the router with timetable updates: the simulation streams its
+timetable snapshots to the router, and the persons ask for routes on them. It needs newer versions than the other
+scenarios and runs only locally for now; see its README. Its `SIM_BIN` is matsim-rust's `local_qsim_timetable_routing`
+from the branch `ph/timetable-updates`, which writes the events to `sim/output_events/`. It is not in the CI matrix
+yet, because the CI cannot resolve the snapshots that the router needs (`matsim 2027.0-SNAPSHOT`,
+`matsim-schemas-java 0.4.0-SNAPSHOT`) and the matsim-rust revision in `Cargo.lock` has no such binary. The Java test
+`PtDelaysServerTest` uses its inputs too.
