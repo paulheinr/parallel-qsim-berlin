@@ -32,6 +32,6 @@ repository root; the defaults are in its header.
 timetable snapshots to the router, and the persons ask for routes on them. It needs newer versions than the other
 scenarios and runs only locally for now; see its README. Its `SIM_BIN` is matsim-rust's `local_qsim_timetable_routing`
 from the branch `ph/timetable-updates`, which writes the events to `sim/output_events/`. It is not in the CI matrix
-yet, because the CI cannot resolve the snapshots that the router needs (`matsim 2027.0-SNAPSHOT`,
-`matsim-schemas-java 0.4.0-SNAPSHOT`) and the matsim-rust revision in `Cargo.lock` has no such binary. The Java test
+yet, because the CI cannot resolve the snapshot of matsim that the router needs (`matsim 2027.0-SNAPSHOT`) and the
+matsim-rust revision in `Cargo.lock` has no such binary (matsim-schemas 0.4.0 is released). The Java test
 `PtDelaysServerTest` uses its inputs too.
