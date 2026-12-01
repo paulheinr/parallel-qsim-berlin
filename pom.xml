@@ -34,9 +34,7 @@
         <grpc.version>1.85.1</grpc.version>
         <!-- at least the version matsim-schemas was generated with -->
         <protobuf.version>4.35.1</protobuf.version>
-        <!-- Until the release: the branch ph/timetable-updates (TimetableService), installed locally with
-             mvn -f java/pom.xml install in matsim-schemas -->
-        <matsim-schemas.version>0.4.0-SNAPSHOT</matsim-schemas.version>
+        <matsim-schemas.version>0.4.0</matsim-schemas.version>
         <java.version>25</java.version>
         <rust.qsim.source>/Users/paulh/git/parallel_qsim_rust</rust.qsim.source>
     </properties>

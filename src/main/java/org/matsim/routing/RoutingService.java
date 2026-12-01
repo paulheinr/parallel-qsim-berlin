@@ -28,7 +28,7 @@ import org.matsim.schemas.io.types.*;
 import org.matsim.schemas.services.routing.v1.Request;
 import org.matsim.schemas.services.routing.v1.Response;
 import org.matsim.schemas.services.routing.v1.RoutingServiceGrpc;
-import org.matsim.schemas.services.routing.v1.TimetableVersion;
+import org.matsim.schemas.services.routing.v1.SnapshotVersion;
 import org.matsim.utils.objectattributes.attributable.Attributes;
 import org.matsim.utils.objectattributes.attributable.AttributesImpl;
 
@@ -50,7 +50,7 @@ import static org.matsim.routing.RoutingUtils.*;
  * Requests and responses are the messages of the routing API {@code matsim/services/routing/v1/routing.proto} of matsim-schemas; legs and activities are the
  * shared types of matsim-schemas. Times are nanoseconds on the wire and seconds in MATSim.
  * <p>
- * With timetable updates, a request that names a version ({@code timetable_version}) waits for it in
+ * With timetable updates, a request that names a version ({@code snapshot_version}) waits for it in
  * {@link TimetableVersions} without blocking a thread, then routes on it, and the response names the version. A request
  * waits until its version arrives or the versions fail it (released, iteration over, timetable stream ended or
  * broken). Requests without a version route on the transit schedule. The versions are filled by the
@@ -111,11 +111,11 @@ final class RoutingService extends RoutingServiceGrpc.RoutingServiceImplBase {
     public void getRoute(Request request, StreamObserver<Response> responseObserver) {
         logSimulationHour(nsToS(request.getNowNs()));
 
-        if (!request.hasTimetableVersion()) {
+        if (!request.hasSnapshotVersion()) {
             respond(request, null, null, responseObserver);
             return;
         }
-        TimetableVersion version = request.getTimetableVersion();
+        SnapshotVersion version = request.getSnapshotVersion();
         if (this.versions == null) {
             sendError(responseObserver, Status.FAILED_PRECONDITION.withDescription("The router runs without timetable updates, but the request names "
                     + "snapshot " + version.getSnapshotId() + " of iteration " + version.getIteration() + "."));
@@ -238,8 +238,8 @@ final class RoutingService extends RoutingServiceGrpc.RoutingServiceImplBase {
                 throw new IllegalArgumentException("Unsupported PlanElement type: " + element.getClass().getName());
             }
         }
-        if (request.hasTimetableVersion()) {
-            response.setTimetableVersion(request.getTimetableVersion());
+        if (request.hasSnapshotVersion()) {
+            response.setSnapshotVersion(request.getSnapshotVersion());
         }
         return response.setRequestId(request.getRequestId()).build();
     }

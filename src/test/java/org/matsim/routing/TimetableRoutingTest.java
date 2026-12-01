@@ -62,8 +62,8 @@ class TimetableRoutingTest {
         assertNotNull(plain.response);
         assertEquals(plain.response.getLegsList(), onVersion.response.getLegsList());
         assertEquals(plain.response.getActivitiesList(), onVersion.response.getActivitiesList());
-        assertEquals(version(0, 0), onVersion.response.getTimetableVersion());
-        assertFalse(plain.response.hasTimetableVersion());
+        assertEquals(version(0, 0), onVersion.response.getSnapshotVersion());
+        assertFalse(plain.response.hasSnapshotVersion());
     }
 
     @Test
@@ -82,7 +82,7 @@ class TimetableRoutingTest {
         assertTrue(waiting.completed);
         assertEquals(boarded.getTransitRouteId(), ptRoute(waiting.response).getTransitRouteId());
         assertEquals(boardingTime + DELAY, RoutingUtils.nsToS(ptRoute(waiting.response).getBoardingTimeNs()));
-        assertEquals(version(0, 1), waiting.response.getTimetableVersion());
+        assertEquals(version(0, 1), waiting.response.getSnapshotVersion());
     }
 
     @Test
@@ -162,14 +162,14 @@ class TimetableRoutingTest {
             this.updateStream.onNext(start(0));
         }
 
-        Answer route(TimetableVersion version) {
+        Answer route(SnapshotVersion version) {
             Answer answer = new Answer();
             this.routingService.getRoute(request(version), answer);
             return answer;
         }
     }
 
-    private static Request request(TimetableVersion version) {
+    private static Request request(SnapshotVersion version) {
         Request.Builder request = Request.newBuilder()
                 .setPersonId("1")
                 .setFromLinkId("1112")
@@ -180,13 +180,13 @@ class TimetableRoutingTest {
                 .setDepartureTimeNs(ns(DEPARTURE_TIME))
                 .setNowNs(ns(27000));
         if (version != null) {
-            request.setTimetableVersion(version);
+            request.setSnapshotVersion(version);
         }
         return request.build();
     }
 
     /**
-     * The request of {@link #request(TimetableVersion)} for the routing module, with {@code attributes}.
+     * The request of {@link #request(SnapshotVersion)} for the routing module, with {@code attributes}.
      */
     private static org.matsim.core.router.RoutingRequest request(AttributesImpl attributes) {
         return DefaultRoutingRequest.of(facility("from", new Coord(1000, 1500), "1112"), facility("to", new Coord(4000, 1500), "4142"), DEPARTURE_TIME,

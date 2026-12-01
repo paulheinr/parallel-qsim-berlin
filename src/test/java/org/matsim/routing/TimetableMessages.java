@@ -10,7 +10,7 @@ import org.matsim.schemas.services.routing.v1.BaseRoute;
 import org.matsim.schemas.services.routing.v1.IterationStart;
 import org.matsim.schemas.services.routing.v1.TimetableDelta;
 import org.matsim.schemas.services.routing.v1.TimetableUpdate;
-import org.matsim.schemas.services.routing.v1.TimetableVersion;
+import org.matsim.schemas.services.routing.v1.SnapshotVersion;
 import org.matsim.schemas.services.routing.v1.TripUpdate;
 
 import java.util.ArrayList;
@@ -121,8 +121,8 @@ final class TimetableMessages {
                 .setOldestNeededSnapshotId(oldestNeeded).addAllTrips(List.of(trips))).build();
     }
 
-    static TimetableVersion version(int iteration, int snapshotId) {
-        return TimetableVersion.newBuilder().setIteration(iteration).setSnapshotId(snapshotId).build();
+    static SnapshotVersion version(int iteration, int snapshotId) {
+        return SnapshotVersion.newBuilder().setIteration(iteration).setSnapshotId(snapshotId).build();
     }
 
     static long ns(int seconds) {

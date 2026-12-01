@@ -286,14 +286,14 @@ class PtDelaysServerTest {
     /**
      * Routes the trip of {@code person} and waits for the answer, at most 10 s.
      */
-    private Response route(String person, TimetableVersion version) {
+    private Response route(String person, SnapshotVersion version) {
         return RoutingServiceGrpc.newBlockingStub(this.channel).withDeadlineAfter(10, TimeUnit.SECONDS).getRoute(request(person, version));
     }
 
     /**
      * The trip of {@code person}: from its home, when it ends, to its work.
      */
-    private Request request(String person, TimetableVersion version) {
+    private Request request(String person, SnapshotVersion version) {
         List<Activity> activities = TripStructureUtils.getActivities(plan(person), TripStructureUtils.StageActivityHandling.ExcludeStageActivities);
         Activity home = activities.getFirst();
         Activity work = activities.getLast();
@@ -308,7 +308,7 @@ class PtDelaysServerTest {
                 .setDepartureTimeNs(departure)
                 .setNowNs(departure);
         if (version != null) {
-            request.setTimetableVersion(version);
+            request.setSnapshotVersion(version);
         }
         return request.build();
     }
