@@ -69,6 +69,11 @@ public final class RoutingServer implements MATSimAppCommand {
     @Option(names = "--port", defaultValue = "" + RoutingUtils.DEFAULT_PORT, description = "Port to listen on, 0 for any free port (default: ${DEFAULT-VALUE}).")
     private int port;
 
+    @Option(names = "--request-log", description = "Write one line per routing request with its durations to <output>/requests.csv.gz.")
+    private boolean requestLog;
+
+    static final String REQUEST_LOG_FILE = "requests.csv.gz";
+
     public static void main(String[] args) {
         new RoutingServer().execute(args);
     }
@@ -78,7 +83,8 @@ public final class RoutingServer implements MATSimAppCommand {
         log.info("Starting router with config {}, output {}, {} threads, port {}", config, output, threads, port);
         Config matsimConfig = prepareConfig(ConfigUtils.loadConfig(config), output);
 
-        Running router = start(matsimConfig, port, threads);
+        RequestLog requests = requestLog ? RequestLog.open(output.resolve(REQUEST_LOG_FILE)) : RequestLog.OFF;
+        Running router = start(matsimConfig, new InetSocketAddress(port), threads, requests);
         Runtime.getRuntime().addShutdownHook(new Thread(router::stop, "router-jvm-shutdown"));
         router.awaitTermination();
         log.info("Router stopped");
@@ -113,8 +119,15 @@ public final class RoutingServer implements MATSimAppCommand {
      * then reaches that process instead of the router.
      */
     static Running start(Config config, InetSocketAddress address, int threads) throws IOException, InterruptedException, ExecutionException {
+        return start(config, address, threads, RequestLog.OFF);
+    }
+
+    /**
+     * Like {@link #start(Config, InetSocketAddress, int)}; {@code requestLog} is closed when the router stops.
+     */
+    static Running start(Config config, InetSocketAddress address, int threads, RequestLog requestLog) throws IOException, InterruptedException, ExecutionException {
         AtomicReference<Running> running = new AtomicReference<>();
-        Services services = createServices(config, () -> running.get().stop());
+        Services services = createServices(config, () -> running.get().stop(), requestLog);
         ExecutorService executor = createExecutor(services.routing(), threads);
         services.routing().useRoutingExecutor(executor);
         HealthStatusManager health = new HealthStatusManager();
@@ -126,7 +139,7 @@ public final class RoutingServer implements MATSimAppCommand {
                 .executor(executor);
         services.timetable().ifPresent(builder::addService);
         Server server = builder.build().start();
-        running.set(new Running(server, executor, health));
+        running.set(new Running(server, executor, health, requestLog));
         health.setStatus("", ServingStatus.SERVING);
         health.setStatus(RoutingServiceGrpc.SERVICE_NAME, ServingStatus.SERVING);
         if (services.timetable().isPresent()) {
@@ -151,6 +164,13 @@ public final class RoutingServer implements MATSimAppCommand {
      * client calls {@code Shutdown}.
      */
     static Services createServices(Config config, Runnable onShutdown) {
+        return createServices(config, onShutdown, RequestLog.OFF);
+    }
+
+    /**
+     * Like {@link #createServices(Config, Runnable)}, with a log of the requests.
+     */
+    static Services createServices(Config config, Runnable onShutdown, RequestLog requestLog) {
         Scenario scenario = ScenarioUtils.loadScenario(config);
         Injector injector = createInjector(scenario);
         TimetableVersions versions = null;
@@ -158,7 +178,7 @@ public final class RoutingServer implements MATSimAppCommand {
             versions = new TimetableVersions(injector.getInstance(SwissRailRaptor.class).getUnderlyingData());
         }
         log.info("Timetable updates are {}", versions == null ? "off" : "on");
-        return new Services(new RoutingService(injector, versions, onShutdown),
+        return new Services(new RoutingService(injector, versions, onShutdown, requestLog),
                 versions == null ? Optional.empty() : Optional.of(new TimetableUpdateService(versions)));
     }
 
@@ -204,8 +224,10 @@ public final class RoutingServer implements MATSimAppCommand {
         private final Server server;
         private final ExecutorService executor;
         private final HealthStatusManager health;
+        private final RequestLog requestLog;
 
-        private Running(Server server, ExecutorService executor, HealthStatusManager health) {
+        private Running(Server server, ExecutorService executor, HealthStatusManager health, RequestLog requestLog) {
+            this.requestLog = requestLog;
             this.server = server;
             this.executor = executor;
             this.health = health;
@@ -234,12 +256,14 @@ public final class RoutingServer implements MATSimAppCommand {
                 Thread.currentThread().interrupt();
             }
             executor.shutdownNow();
+            requestLog.close();
         }
 
         void awaitTermination() throws InterruptedException {
             server.awaitTermination();
             executor.shutdown();
             executor.awaitTermination(RoutingUtils.STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            requestLog.close();
         }
     }
 }

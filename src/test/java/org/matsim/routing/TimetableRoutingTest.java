@@ -26,9 +26,14 @@ import org.matsim.schemas.io.types.PtRouteDescription;
 import org.matsim.schemas.services.routing.v1.*;
 import org.matsim.utils.objectattributes.attributable.AttributesImpl;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Function;
+import java.util.zip.GZIPInputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.matsim.routing.TimetableMessages.delta;
@@ -86,6 +91,37 @@ class TimetableRoutingTest {
     }
 
     @Test
+    void theRequestLogRecordsAWaitingRequest() throws IOException {
+        Path file = this.output.resolve("requests.csv.gz");
+        RequestLog requestLog = RequestLog.open(file);
+        Router router = new Router(config(true), requestLog);
+        Answer waiting = router.route(version(0, 1));
+        router.updateStream.onNext(delta(0, 1, 0));
+        assertTrue(waiting.completed);
+        requestLog.close();
+
+        List<String> lines;
+        try (var reader = new BufferedReader(new InputStreamReader(new GZIPInputStream(Files.newInputStream(file))))) {
+            lines = reader.lines().toList();
+        }
+        assertEquals(2, lines.size());
+        assertEquals(RequestLog.HEADER, lines.get(0));
+        List<String> columns = List.of(RequestLog.HEADER.split(","));
+        String[] fields = lines.get(1).split(",", -1);
+        assertEquals(columns.size(), fields.length, lines.get(1));
+        Function<String, String> field = name -> fields[columns.indexOf(name)];
+        assertEquals("1", field.apply("person"));
+        assertEquals("0", field.apply("iteration"));
+        assertEquals("1", field.apply("snapshot_id"));
+        assertEquals("ok", field.apply("status"));
+        double wait = Double.parseDouble(field.apply("wait_ms"));
+        assertTrue(wait > 0);
+        assertTrue(Double.parseDouble(field.apply("routing_ms")) >= 0);
+        assertTrue(Double.parseDouble(field.apply("total_ms")) >= wait);
+        assertFalse(field.apply("pt_line").isEmpty());
+    }
+
+    @Test
     void theEndOfTheStreamFailsWaitingRequests() throws IOException {
         Router router = new Router(config(true));
         Answer waiting = router.route(version(0, 1));
@@ -138,8 +174,12 @@ class TimetableRoutingTest {
         final StreamObserver<TimetableUpdate> updateStream;
 
         Router(Config config) {
+            this(config, RequestLog.OFF);
+        }
+
+        Router(Config config, RequestLog requestLog) {
             RoutingServer.Services services = RoutingServer.createServices(config, () -> {
-            });
+            }, requestLog);
             this.routingService = services.routing();
             this.snapshot = new SnapshotZero(ScenarioUtils.loadScenario(config).getTransitSchedule());
 
