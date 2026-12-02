@@ -50,7 +50,7 @@ processes:
         echo "Set COMPARE_BIN to matsim-rust's compare_events binary." >&2
         exit 1
       fi
-      exec "$COMPARE_BIN" integration/pt-tutorial-dummy/expected/events output/integration/pt-tutorial-dummy/sim/events
+      exec "$COMPARE_BIN" integration/pt-tutorial-dummy/expected/events output/integration/pt-tutorial-dummy/sim/output_events
     depends_on:
       sim:
         condition: process_completed_successfully

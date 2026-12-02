@@ -20,7 +20,7 @@ On a Slurm cluster, use `sbatch --export=ROUTER_JAR=...,SIM_BIN=...,COMPARE_BIN=
 with the router and the simulation on nodes of their own; the script header has the details.
 
 After an intended change, replace `expected/events/` with the uncompressed events of the run
-(`output/integration/<scenario>/sim/events/`) and check the diff.
+(`output/integration/<scenario>/sim/output_events/`) and check the diff.
 
 CI: the job `integration` in `.github/workflows/ci.yml`. To add a scenario, add an entry to its matrix.
 
@@ -31,13 +31,13 @@ repository root; the defaults are in its header.
 `pt-delays/` is the contract test of the simulation and the router with timetable updates: the simulation streams its
 timetable snapshots to the router, and the persons ask for routes on them. It needs newer versions than the other
 scenarios and runs only locally for now; see its README. Its `SIM_BIN` is matsim-rust's `local_qsim_timetable_routing`
-from the branch `ph/timetable-updates`, which writes the events to `sim/output_events/`. It is not in the CI matrix
-yet, because the CI cannot resolve the snapshot of matsim that the router needs (`matsim 2027.0-SNAPSHOT`) and the
-matsim-rust revision in `Cargo.lock` has no such binary (matsim-schemas 0.4.0 is released). The Java test
+at the revision that `src/main/rust/Cargo.lock` pins, like the other scenarios. It is not in the CI matrix yet,
+because the CI cannot resolve the snapshot of matsim that the router needs (`matsim 2027.0-SNAPSHOT`,
+matsim-org/matsim-libs#5306); the CI installs only `local_qsim_routing` and `compare_events` so far. The Java test
 `PtDelaysServerTest` uses its inputs too.
 
 `pt-delays-rerouting/` is the same contract test with rerouting in the vehicle: on the inputs of `pt-delays/`, a
 passenger who will miss a transfer asks the router in its vehicle, and the router routes it around a connection whose
 delay is already in the snapshot of the request. Its `SIM_BIN` is
-`local_qsim_timetable_routing` from the matsim-rust branch `ph/in-vehicle-rerouting` (option `--in-vehicle-rerouting`).
+`local_qsim_timetable_routing` at the revision of `Cargo.lock` (option `--in-vehicle-rerouting`).
 Like `pt-delays/`, it runs only locally for now; see its README.

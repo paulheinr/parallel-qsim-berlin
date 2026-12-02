@@ -8,8 +8,8 @@
 #   ROUTER_JAR=... SIM_BIN=<matsim-rust>/target/release/local_qsim_timetable_routing COMPARE_BIN=... \
 #     process-compose --no-server up -t=false -f integration/pt-delays-rerouting/process-compose.yml
 #
-# SIM_BIN is matsim-rust's local_qsim_timetable_routing with the option --in-vehicle-rerouting (branch
-# ph/in-vehicle-rerouting). The exit code is that of compare: 0 if the events equal expected/events, else not 0
+# SIM_BIN is matsim-rust's local_qsim_timetable_routing with the option --in-vehicle-rerouting.
+# The exit code is that of compare: 0 if the events equal expected/events, else not 0
 # (also if the router or the simulation fails; the simulation fails if the router breaks off the timetable stream).
 
 disable_env_expansion: true

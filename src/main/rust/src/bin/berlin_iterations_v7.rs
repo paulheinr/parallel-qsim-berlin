@@ -130,7 +130,7 @@ fn with_external_routers(controller: ControllerBuilder, addresses: Vec<String>, 
     services.insert(ExternalServiceType::Routing("pt".into()), send.into());
     controller
         .external_services(services)
-        .agent_sources(vec![Arc::new(PreplanningHorizonAgentSource)])
+        .agent_sources(vec![Arc::new(PreplanningHorizonAgentSource::default())])
         .global_barrier(barrier)
         .adapter_handles(vec![AdapterHandleBuilder::default().shutdown_sender(shutdown).handle(handle).build().unwrap()])
 }
