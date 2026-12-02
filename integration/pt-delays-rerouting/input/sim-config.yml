@@ -1,0 +1,39 @@
+# Simulation config of the integration scenario pt-delays-rerouting (see ../README.md): feeder_0800 leaves village
+# 3 min late and local_0800 leaves suburb 5 min late (transit_schedule.feeder_and_local_late.xml). The simulation
+# streams its timetable snapshots to the router, and pt passengers who will likely miss a planned transfer ask it in
+# their vehicle for the rest of their trip.
+# The other inputs are those of ../../pt-delays/input. Paths without ./ are relative to this file, the output
+# directory is relative to the repository root, where process-compose runs.
+modules:
+  scoring:
+    type: Scoring
+    scoring_parameters_path: ../../pt-delays/input/scoring-parameters.yml
+  network:
+    type: Network
+    path: ../../pt-delays/input/network.xml
+  population:
+    type: Population
+    path: ../../pt-delays/input/plans.xml
+  vehicles:
+    type: Vehicles
+    path: ../../pt-delays/input/vehicles.xml
+  transit:
+    type: Transit
+    schedule_path: transit_schedule.feeder_and_local_late.xml
+    vehicles_path: ../../pt-delays/input/transit_vehicles.xml
+    simulation: ScheduleBasedTeleportation
+  partitioning:
+    type: Partitioning
+    num_parts: 1
+    method: !Metis
+      vertex_weight:
+        - Constant
+  output:
+    type: Output
+    overwrite_files: DeleteDirectoryIfExists
+    output_dir: ./output/integration/pt-delays-rerouting/sim
+    write_events: File
+    compression_type: XmlZst
+  controller:
+    type: Controller
+    last_iteration: 0

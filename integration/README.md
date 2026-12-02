@@ -35,3 +35,9 @@ from the branch `ph/timetable-updates`, which writes the events to `sim/output_e
 yet, because the CI cannot resolve the snapshot of matsim that the router needs (`matsim 2027.0-SNAPSHOT`) and the
 matsim-rust revision in `Cargo.lock` has no such binary (matsim-schemas 0.4.0 is released). The Java test
 `PtDelaysServerTest` uses its inputs too.
+
+`pt-delays-rerouting/` is the same contract test with rerouting in the vehicle: on the inputs of `pt-delays/`, a
+passenger who will miss a transfer asks the router in its vehicle, and the router routes it around a connection whose
+delay is already in the snapshot of the request. Its `SIM_BIN` is
+`local_qsim_timetable_routing` from the matsim-rust branch `ph/in-vehicle-rerouting` (option `--in-vehicle-rerouting`).
+Like `pt-delays/`, it runs only locally for now; see its README.
