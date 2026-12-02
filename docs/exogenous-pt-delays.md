@@ -355,6 +355,23 @@ werden. Verbindliche Zeiten für den Fahrgast der Routenanfrage, insbesondere ei
 Ein-/Aussteigen und Umsteigen, müssen außerdem bei der Anschlussprüfung beachtet
 werden; Optimismus ist keine Freigabe, diese auf 0 zu setzen.
 
+#### Überfällige Ereignisse (besprochen am 2026-12-02)
+
+Die Prognose setzt ein Ereignis, das nach Fahrplan vor der Grenze b des Snapshots liegt, aber noch nicht
+beobachtet ist, auf b und rechnet von dort mit den Zeitregeln weiter. Das ist optimistisch für die Reisezeit,
+aber pessimistisch für die Erreichbarkeit: Ein verspätetes Fahrzeug, das an einem Halt überfällig ist, gilt für
+den Router als um b abgefahren, und ein Fahrgast, der nach b dort ist, bekommt eine andere Route, obwohl das
+Fahrzeug noch kommt. Das betrifft Verspätungen, die auf dem laufenden Abschnitt entstehen, wie im S-Bahn-Modell
+aus D01; eine früher beobachtete Verspätung rechnet die Prognose richtig weiter. Mit dem Neurouting aus M4 wiegt
+das schwerer, weil Fahrgäste aktiv umgeleitet werden.
+
+Besprochene Wege: (1) so lassen; (2) für überfällige Ereignisse b plus eine erwartete Restverspätung ansetzen,
+beim gedächtnislosen Modell aus D01 b + μ, was ein Verspätungsmodell in der Prognose verlangt (M5) und von
+„optimistisch“ abrückt; (3) überfällige Zeiten im Protokoll als Untergrenzen kennzeichnen und den Router
+entscheiden lassen (Schema, Rust und Java); (4) erst messen. Entschieden (Nutzer): erst messen. Die Prognose
+bleibt vorerst unverändert; der Berlin-Fall soll zählen, wie oft eine Antwort einen überfälligen Anschluss meidet,
+der sich später als erreichbar herausstellt. Ist das relevant, ist Weg 2 zusammen mit M5 der nächste Schritt.
+
 #### Aus dem Code abgeleitete Zeitregeln (2026-11-19)
 
 `PlannedDriver` und `TransitEngine` legen den deterministischen Teil der Ausführung
@@ -1323,6 +1340,7 @@ Wichtige fachliche Testfälle:
 | 2026-12-02 | Teil B auf `main` umgesetzt und als PR #365 geöffnet (alles in einem PR, Wunsch des Nutzers). Zum Review von #365: Statt Iterationen zu verbieten, wartet der Start der Mobsim auf `IterationStart` beim Adapter; das Hängen nach einem abgelehnten Strom wird nicht gefixt, sondern als Issue #366 festgehalten; das Zusammenführen lehnt eine Ausgabe ab, die eine Eingabe ist. Die Tests der beiden Fixes hat der Nutzer im Review entfernt. Vertragstest mit Neurouting: Der Nutzer will ein Beispiel, das auf g und Δ reagiert, daher ein zusätzlich verspäteter Anschluss; nur das Szenario mit g = 120 s kommt ins Repository, die Gegenprobe mit g = 600 s steht in seiner README. Hashes nach den Umsetzungen: Teil B 6ffd2019 bis 04733c9d, M4 4f5e993b, 00079c15, 51989e98, 775696a0. | #365, #366, 7e91a1d8, 04733c9d, 775696a0, 2a51a69 |
 | 2026-12-02 | #365 (Teil B) gemergt, M4 als #367 geöffnet. Der Nutzer will vorerst nichts weiter mergen; die offenen fachlichen Punkte (Grenze der Prognose bei überfälligen Abfahrten, #366, weitere Auslöser, M5, Berlin auf Lise) bleiben zurückgestellt. Besprochen und ebenfalls zurückgestellt: ein erster lokaler Berlin-Fall, v7.1 1pct, Iteration 0, mit `berlin_iterations_v7` um Snapshots, Verspätungen und Neurouting im Fahrzeug erweitert (matsim-rust vom Branch), S-Bahn-Verspätungen nach D01 (p = 44,6 % je Fahrt, Exp(3 min) an einem zufälligen Halt, fester Seed) und vier Läufe: ohne Verspätung, mit Verspätung ohne Reaktion, mit Anfragen vor Reisebeginn, zusätzlich mit Neurouting im Fahrzeug. | #365 gemergt, #367 offen |
 | 2026-12-02 | #367 (M4) gemergt. parallel-qsim-berlin nutzt matsim-rust `main` (`c7a5f223`; `Cargo.lock`, matsim-schemas 0.4.0): `berlin_iterations_v7` mit `PreplanningHorizonAgentSource::default()`, `pt-tutorial-dummy` vergleicht `sim/output_events`, die pt-delays-Szenarien verweisen nicht mehr auf Branches. Alle drei Szenarien gleich, Berlin 1pct mit dem alten Adapter Exit 0 (Mobsim etwa 44 s). Die Erweiterung von `berlin_iterations_v7` um Snapshots und Verspätungen bleibt für den zurückgestellten Berlin-Fall. | #367 gemergt, 8891788 |
+| 2026-12-02 | Grenze der Prognose bei überfälligen Ereignissen besprochen (D02, „Überfällige Ereignisse“). Der Nutzer stellt #366 zurück und entscheidet: erst messen, die Prognose bleibt vorerst unverändert; der Berlin-Fall soll die Häufigkeit zählen. Weg 2 (erwartete Restverspätung) gegebenenfalls zusammen mit M5. | D02 ergänzt |
 
 ## Quellen im Projekt und Referenzen
 
