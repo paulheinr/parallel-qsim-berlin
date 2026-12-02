@@ -1,6 +1,10 @@
 use clap::Parser;
 use matsim_rust::external_services::routing::RoutingServiceAdapterFactory;
+use matsim_rust::external_services::routing::timetable_adapter::{
+    TimetableRoutingAdapterFactory, send_timetable_fn,
+};
 use matsim_rust::external_services::{AdapterHandleBuilder, AsyncExecutor, ExternalServiceType};
+use matsim_rust::simulation::agents::agent_logic::InVehicleRerouting;
 use matsim_rust::simulation::config::{
     CommandLineArgs, CompressionType, Config, OverwriteFiles, StrategySetting,
 };
@@ -8,12 +12,16 @@ use matsim_rust::simulation::controller::ExternalServices;
 use matsim_rust::simulation::controller::controller::ControllerBuilder;
 use matsim_rust::simulation::logging::init_std_out_logging_thread_local;
 use matsim_rust::simulation::population::agent_source::PreplanningHorizonAgentSource;
+use matsim_rust::simulation::pt::snapshot_thread::{SnapshotThread, timetable_snapshots};
+use matsim_rust::simulation::pt::stop_delays::{STOP_DELAYS_ATTRIBUTE, StopDelayDriverAgentSource};
+use matsim_rust::simulation::random::get_rng;
 use matsim_rust::simulation::replanning::DefaultStrategy;
 use matsim_rust::simulation::replanning::selectors::DefaultSelector;
 use matsim_rust::simulation::scenario::Scenario;
 use matsim_rust::simulation::scenario::population::PREPLANNING_HORIZON;
 use matsim_rust::simulation::scenario::transit::{TransitRouteStop, TransitSchedule};
 use matsim_rust::simulation::scenario::trip_structure_utils::{get_trip_spans_default, identify_main_mode};
+use rand::RngExt;
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 use tracing::info;
@@ -40,6 +48,28 @@ struct Args {
     /// trip this long before it departs. Only with --router-ip.
     #[arg(long, requires = "router_ip")]
     horizon: Option<u32>,
+    /// Interval of the timetable snapshots in seconds. With it, the simulation streams snapshots of the timetable to
+    /// the routers, pt trips are routed with a timetable version, and the departures carry out their stop delays.
+    /// Needs --information-delay, and only with --router-ip.
+    #[arg(long, requires_all = ["router_ip", "information_delay"])]
+    interval: Option<u64>,
+    /// Time in seconds by which information about the timetable reaches the router. Needs --interval.
+    #[arg(long, requires = "interval")]
+    information_delay: Option<u64>,
+    /// pt passengers ask the routers in their vehicle for the rest of their trip when they will likely miss a planned
+    /// transfer, with the information delay of --information-delay. Only with --interval.
+    #[arg(long, requires = "interval")]
+    in_vehicle_rerouting: bool,
+    /// Probability that a departure of the schedule is delayed at one stop (see --stop-delay-mean). The delays are
+    /// carried out only with --interval; needs --stop-delay-mean and --stop-delay-seed.
+    #[arg(long, requires_all = ["stop_delay_mean", "stop_delay_seed", "interval"])]
+    stop_delay_probability: Option<f64>,
+    /// Mean in seconds of the exponentially distributed extra travel time on the section before the delayed stop.
+    #[arg(long, requires_all = ["stop_delay_probability", "stop_delay_seed"])]
+    stop_delay_mean: Option<f64>,
+    /// Seed of the drawn stop delays; with it and the departure id, they are reproducible.
+    #[arg(long, requires_all = ["stop_delay_probability", "stop_delay_mean"])]
+    stop_delay_seed: Option<u64>,
 }
 
 // All subpopulations of Berlin v7.1 get the same strategies, as in the DSim runs (OpenBerlinDSimBenchmark).
@@ -91,6 +121,13 @@ fn main() {
     if args.pt_arrival_shift > 0 && !scenario.transit_schedule.is_empty() {
         shift_arrival_offsets(&mut scenario.transit_schedule, Duration::from_secs(args.pt_arrival_shift));
     }
+    if let (Some(probability), Some(mean), Some(seed)) = (
+        args.stop_delay_probability,
+        args.stop_delay_mean,
+        args.stop_delay_seed,
+    ) {
+        draw_stop_delays(&mut scenario.transit_schedule, probability, mean, seed);
+    }
     if let Some(horizon) = args.horizon {
         add_preplanning_horizon(&mut scenario, horizon);
     }
@@ -102,10 +139,24 @@ fn main() {
     let mut controller = ControllerBuilder::default_with_scenario(scenario)
         .travel_time_mode("ride", "car")
         .travel_time_mode("freight", "truck");
+    let mut snapshots = None;
     if !args.router_ip.is_empty() {
-        controller = with_external_routers(controller, args.router_ip, config);
+        let timing = args
+            .interval
+            .zip(args.information_delay)
+            .map(|(interval, delay)| TimetableTiming {
+                interval: Duration::from_secs(interval),
+                information_delay: Duration::from_secs(delay),
+                in_vehicle_rerouting: args.in_vehicle_rerouting,
+            });
+        let (c, s) = with_external_routers(controller, args.router_ip, config, timing);
+        controller = c;
+        snapshots = s;
     }
     controller.build().unwrap().run();
+    if let Some(snapshots) = snapshots {
+        snapshots.join();
+    }
 
     // matsim_rust::simulation::events::utils::convert_proto_to_xml_events(
     //     config.output().output_dir.join("events"),
@@ -115,24 +166,138 @@ fn main() {
     //     .unwrap()
 }
 
+/// Timetable snapshots for the routers and what depends on them, see `--interval`.
+struct TimetableTiming {
+    interval: Duration,
+    information_delay: Duration,
+    in_vehicle_rerouting: bool,
+}
 
 /// Connects the controller to the external pt routers at `addresses`, as matsim-rust's `local_qsim_routing` does: one
-/// routing adapter thread with its own async runtime, which the mobsim threads send their requests to.
-fn with_external_routers(controller: ControllerBuilder, addresses: Vec<String>, config: Arc<Config>) -> ControllerBuilder {
+/// routing adapter thread with its own async runtime, which the mobsim threads send their requests to. With `timing`,
+/// as `local_qsim_timetable_routing` does: the adapter and the snapshots of the timetable share the interval, the
+/// drivers carry out stop delays, and passengers may reroute in their vehicle. Returns the snapshot thread, which the
+/// caller joins after the run.
+fn with_external_routers(
+    controller: ControllerBuilder,
+    addresses: Vec<String>,
+    config: Arc<Config>,
+    timing: Option<TimetableTiming>,
+) -> (ControllerBuilder, Option<SnapshotThread>) {
     info!("Routing pt trips with the external routers at {addresses:?}.");
     // the partitions plus the thread of the routing adapter
     let barrier = Arc::new(Barrier::new(config.partitioning().num_parts as usize + 1));
     let executor = AsyncExecutor::from_config(&config, barrier.clone());
-    let factory = RoutingServiceAdapterFactory::new(addresses, config.clone(), executor.shutdown_handles());
-    let (handle, send, shutdown) = executor.spawn_thread("router", factory);
-
     let mut services = ExternalServices::default();
-    services.insert(ExternalServiceType::Routing("pt".into()), send.into());
-    controller
+    let (handle, shutdown, controller, snapshots) = match timing {
+        None => {
+            let factory = RoutingServiceAdapterFactory::new(
+                addresses,
+                config.clone(),
+                executor.shutdown_handles(),
+            );
+            let (handle, send, shutdown) = executor.spawn_thread("router", factory);
+            services.insert(ExternalServiceType::Routing("pt".into()), send.into());
+            let controller =
+                controller.agent_sources(vec![Arc::new(PreplanningHorizonAgentSource::default())]);
+            (handle, shutdown, controller, None)
+        }
+        Some(timing) => {
+            let factory = TimetableRoutingAdapterFactory::new(
+                addresses,
+                config.clone(),
+                executor.shutdown_handles(),
+                timing.interval,
+                timing.information_delay,
+            );
+            let (handle, send, shutdown) = executor.spawn_thread("router", factory);
+            services.insert(
+                ExternalServiceType::Routing("pt".into()),
+                send.clone().into(),
+            );
+            let (extension, snapshots) =
+                timetable_snapshots(timing.interval, send_timetable_fn(send));
+            let agent_source = PreplanningHorizonAgentSource {
+                in_vehicle_rerouting: timing.in_vehicle_rerouting.then_some(InVehicleRerouting {
+                    information_delay: timing.information_delay,
+                }),
+            };
+            let controller = controller
+                .agent_sources(vec![Arc::new(agent_source)])
+                .add_agent_source(StopDelayDriverAgentSource)
+                .extension(extension);
+            (handle, shutdown, controller, Some(snapshots))
+        }
+    };
+    let controller = controller
         .external_services(services)
-        .agent_sources(vec![Arc::new(PreplanningHorizonAgentSource::default())])
         .global_barrier(barrier)
-        .adapter_handles(vec![AdapterHandleBuilder::default().shutdown_sender(shutdown).handle(handle).build().unwrap()])
+        .adapter_handles(vec![AdapterHandleBuilder::default().shutdown_sender(shutdown).handle(handle).build().unwrap()]);
+    (controller, snapshots)
+}
+
+/// Result of [`draw_stop_delays`].
+struct DrawnDelays {
+    departures: usize,
+    delayed: usize,
+    mean_seconds: f64,
+    max_seconds: u64,
+}
+
+/// Draws exogenous stop delays for the departures of `schedule`, the model of D01 in `docs/exogenous-pt-delays.md`: with
+/// `probability`, a departure is delayed at one stop (uniform among all stops but the first) by an exponentially
+/// distributed extra travel time with mean `mean_seconds` on the section before it, rounded to whole seconds. Applied
+/// here to all departures of all modes; per-mode profiles are milestone M5. The draws depend only on `seed` and the
+/// departure id. The delay is set as the attribute `delays`, which `StopDelayDriverAgentSource` carries out.
+fn draw_stop_delays(
+    schedule: &mut TransitSchedule,
+    probability: f64,
+    mean_seconds: f64,
+    seed: u64,
+) -> DrawnDelays {
+    let mut result = DrawnDelays {
+        departures: 0,
+        delayed: 0,
+        mean_seconds: 0.0,
+        max_seconds: 0,
+    };
+    let mut sum = 0u64;
+    let indices: Vec<_> = schedule
+        .indexed_departures()
+        .map(|(index, departure)| (index, departure.id.external().to_string()))
+        .collect();
+    for (index, id) in indices {
+        result.departures += 1;
+        let mut rng = get_rng(seed, "stop_delays", &id);
+        if rng.random::<f64>() >= probability {
+            continue;
+        }
+        let stops = schedule.route(schedule.departure_route(index)).stops.len();
+        if stops < 2 {
+            continue;
+        }
+        let stop = rng.random_range(1..stops);
+        let u = rng.random::<f64>();
+        let delay = (-mean_seconds * (1.0 - u).ln()).round() as u64;
+        if delay == 0 {
+            continue;
+        }
+        schedule.departure_mut(index).attributes.insert(
+            STOP_DELAYS_ATTRIBUTE,
+            format!("[{{\"stopIndex\":{stop},\"arrivalDelayOffset\":{delay}}}]"),
+        );
+        result.delayed += 1;
+        sum += delay;
+        result.max_seconds = result.max_seconds.max(delay);
+    }
+    if result.delayed > 0 {
+        result.mean_seconds = sum as f64 / result.delayed as f64;
+    }
+    info!(
+        "Drew stop delays for {} of {} departures, mean {:.1} s, max {} s.",
+        result.delayed, result.departures, result.mean_seconds, result.max_seconds
+    );
+    result
 }
 
 /// Marks the origin activity of every pt trip of the selected plans with a preplanning horizon of `horizon` seconds, so
@@ -225,5 +390,29 @@ mod tests {
         assert_eq!(arrivals, vec![Some(0), Some(270), Some(300), Some(450), Some(570)]);
         let departures: Vec<_> = stops.iter().map(|s| s.departure_offset.map(|d| d.as_secs())).collect();
         assert_eq!(departures, vec![Some(0), Some(300), Some(360), Some(480), None]);
+    }
+
+    #[test]
+    fn stop_delays_depend_only_on_the_seed() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../integration/pt-delays/input/transit_schedule.xml");
+        let mut a = TransitSchedule::from_file(&path);
+        let mut b = TransitSchedule::from_file(&path);
+        let mut none = TransitSchedule::from_file(&path);
+        let delays = |s: &TransitSchedule| -> Vec<Option<String>> {
+            s.indexed_departures()
+                .map(|(_, d)| {
+                    d.attributes
+                        .get::<String>(STOP_DELAYS_ATTRIBUTE)
+                        .map(|v| v.to_string())
+                })
+                .collect()
+        };
+        let drawn = draw_stop_delays(&mut a, 1.0, 120.0, 7);
+        draw_stop_delays(&mut b, 1.0, 120.0, 7);
+        assert!(drawn.delayed > 0);
+        assert_eq!(delays(&a), delays(&b));
+        assert_eq!(draw_stop_delays(&mut none, 0.0, 120.0, 7).delayed, 0);
+        assert!(delays(&none).iter().all(Option::is_none));
     }
 }

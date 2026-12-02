@@ -14,6 +14,7 @@ ahash = "0.8.12"
 serde_yaml = "0.9.34"
 hotpath = "0.28"
 rayon = "1.12.0"
+rand = "0.10"
 
 [features]
 # Profiling with hotpath (https://hotpath.rs); forwards to the simulation library.

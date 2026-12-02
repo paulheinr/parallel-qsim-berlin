@@ -1929,6 +1929,7 @@ dependencies = [
  "hotpath 0.28.7",
  "matsim-rust",
  "nohash-hasher",
+ "rand",
  "rayon",
  "serde_yaml",
  "tracing",
