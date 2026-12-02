@@ -28,6 +28,10 @@ CI: the job `integration` in `.github/workflows/ci.yml`. To add a scenario, add 
 checkouts and has no reference events). Run `process-compose up -f integration/berlin/process-compose.yml` from the
 repository root; the defaults are in its header.
 
+`berlin-delays/` is `berlin/` with timetable snapshots: five runs, with and without drawn transit delays and with routing
+before the trip or in the vehicle, compared in `summary.md`. Run `integration/berlin-delays/run.sh` from the repository
+root; see its README. Local only.
+
 `pt-delays/` is the contract test of the simulation and the router with timetable updates: the simulation streams its
 timetable snapshots to the router, and the persons ask for routes on them. It needs newer versions than the other
 scenarios and runs only locally for now; see its README. Its `SIM_BIN` is matsim-rust's `local_qsim_timetable_routing`
