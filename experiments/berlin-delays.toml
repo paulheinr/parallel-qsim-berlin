@@ -1,0 +1,47 @@
+# The five runs of integration/berlin-delays on Lise: Berlin v7.1, 1pct, iteration 0, 128 partitions, eight routers with
+# timetable snapshots (heterogeneous job, see "Runs with external pt routers" in scripts/cluster/README.md).
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml submit experiments/berlin-delays.toml --dry-run
+
+comment = """
+The five runs of integration/berlin-delays/run.sh on Lise, as heterogeneous jobs of scripts/cluster/run-routing.sh.
+
+Berlin v7.1, 1pct, iteration 0 with the calibrated plans with pt (input/v7.1/berlin-v7.1.1pct.pt.config.yml), 128
+partitions on metis-minconn-const.128, scoring and events on. The simulation sends timetable snapshots to the routers
+every 60 s with an information delay of 120 s (--interval, --information-delay). Eight routers
+(org.matsim.routing.RoutingServer with useTimetableUpdates, integration/berlin-delays/router-config.xml), each on its own
+node with 24 threads, write a request log (requests.csv.gz).
+
+The simulation draws delays for all pt departures after model D01 of docs/exogenous-pt-delays.md (probability 0.446,
+mean 180 s, seed 1). Variants: base (no delays, no requests, calibrated routes), base-pretrip (every pt trip asks the
+router 600 s before it departs), delays, delays-pretrip (delays and requests 600 s before departure) and
+delays-invehicle (as delays-pretrip, plus rerouting in the vehicle).
+
+Differences to the local runs of run.sh: 128 instead of 8 partitions, eight routers with 24 threads instead of one with
+4. Evaluation: src/main/python/scripts/berlin_delays.py.
+"""
+
+iterations = 1
+repetitions = 1
+
+extra_args = ["--interval", "60", "--information-delay", "120"]
+
+[time_limit]
+"1" = "00:30:00"
+
+[variants]
+base = []
+base-pretrip = ["--horizon", "600"]
+delays = ["--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1"]
+delays-pretrip = ["--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1",
+                  "--horizon", "600"]
+delays-invehicle = ["--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1",
+                    "--horizon", "600", "--in-vehicle-rerouting"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [true]
+variant = ["base", "base-pretrip", "delays", "delays-pretrip", "delays-invehicle"]
