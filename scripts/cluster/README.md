@@ -2,8 +2,8 @@
 
 A run of `berlin_iterations_v7` is defined by scenario size (`pct`), number of partitions (`parts`), partition
 method (`method`), scoring on/off (`scoring`), event writing on/off (`events`) and optionally the global sync
-(`global_sync`, default off), the traffic dynamics (`traffic`), the link dynamics (`link`) and the random seed
-(`seed`).
+(`global_sync`, default off), the traffic dynamics (`traffic`), the link dynamics (`link`), the random seed (`seed`)
+and a named argument set (`variant`).
 
 ## 1. Partition networks (locally)
 
@@ -43,6 +43,12 @@ creates `.venv` on first use (`uv sync` does that explicitly).
   `1pct_metis-minconn-const_p008_score-on_events-off_traffic-kw_link-pq_seed-1_r1`. The values are case-insensitive
   and the short forms are accepted too (also by `--only traffic=kw`). They are in `params.json`, and `runs.csv` has
   their columns if a run of the experiment sets them.
+- `variant` in a `[[grid]]` block selects a named argument set of the top-level table `[variants]` (names `[a-z0-9-]+`,
+  values lists of strings), e.g. `[variants]` with `base = []` and `delays = ["--stop-delay-probability", "0.446"]`
+  and `variant = ["base", "delays"]` in the grid. The arguments of a variant follow `extra_args` in `EXTRA_ARGS`; both
+  are in `params.json` (`extra_args` as the full list of the run, `variant` as its name). Without the key the run ids
+  are the same as before; with it they get `_variant-<name>` after `_seed-<n>` (before `_r<rep>`), and `--only
+  variant=<name>` works. Example: `experiments/berlin-delays.toml`.
 - `comment = """..."""` at the top level is a free-text description (Markdown). Every submission writes it to
   `description.md` in the experiment directory, together with the binaries and commits of `build_info.json`. `fetch`
   copies it into runs-svn. The comments of earlier submissions remain in the copies `experiment.<timestamp>.toml`.
@@ -140,6 +146,7 @@ ROUTER_THREADS = 192                                # optional, default: the CPU
 ROUTER_MEMORY = "400g"                              # optional, maximum heap of a router
 HORIZON = 600                                       # optional: --horizon, preplanning horizon of the pt trips in s
 WORKER_THREADS = 4                                  # optional: computational_setup.adapter_worker_threads
+ROUTER_ARGS = "--request-log"                       # optional: extra arguments of every router (here the request log)
 ```
 
 The jar is the one of this repository (`./mvnw package`, main class `org.matsim.routing.RoutingServer`). Another

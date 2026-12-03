@@ -27,8 +27,9 @@
 # - ROUTER_CONFIG, the MATSim config of the routers.
 # - optionally ROUTER_THREADS (default: the CPUs of a router node), ROUTER_MEMORY (maximum heap of a router, e.g.
 #   400g), ROUTER_DOMAIN (appended to the node names in the addresses, default ib.hlrn.de, i.e. InfiniBand on Lise;
-#   empty: the node names alone), HORIZON (--horizon: preplanning horizon of the pt trips in s) and WORKER_THREADS
-#   (computational_setup.adapter_worker_threads: async worker threads of the routing adapter of the simulation).
+#   empty: the node names alone), HORIZON (--horizon: preplanning horizon of the pt trips in s), WORKER_THREADS
+#   (computational_setup.adapter_worker_threads: async worker threads of the routing adapter of the simulation) and
+#   ROUTER_ARGS (a string of extra arguments of every router, split into words, e.g. --request-log).
 #
 # Without Slurm, start the router and the simulation yourself, see "Runs with external pt routers" in
 # scripts/cluster/README.md.
@@ -141,6 +142,8 @@ if [[ -n ${ROUTER_MEMORY:-} ]]; then
     ROUTER_CMD+=("-Xmx$ROUTER_MEMORY")
 fi
 ROUTER_CMD+=("${ROUTER_MAIN[@]}" --config "$ROUTER_CONFIG" --threads "${ROUTER_THREADS:-$ROUTER_CPUS}" --port 50051)
+read -ra ROUTER_EXTRA <<< "${ROUTER_ARGS:-}"
+ROUTER_CMD+=(${ROUTER_EXTRA[@]+"${ROUTER_EXTRA[@]}"})
 
 echo "Run directory: $RUN_DIR"
 echo "Simulation on $SLURM_JOB_NODELIST_HET_GROUP_0 ($SIM_CPUS CPUs): ${CMD[*]}"

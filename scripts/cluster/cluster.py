@@ -33,13 +33,13 @@ from pathlib import Path, PurePosixPath
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO = SCRIPT_DIR.parents[1]
-GRID_KEYS = ("pct", "parts", "method", "scoring", "events", "global_sync", "traffic", "link", "seed")
+GRID_KEYS = ("pct", "parts", "method", "scoring", "events", "global_sync", "traffic", "link", "seed", "variant")
 # Grid keys that a [[grid]] block may leave out, with their value then. Runs with the default have the same run id as
 # before the key was added.
-GRID_DEFAULTS = {"global_sync": [False], "traffic": [None], "link": [None], "seed": [None]}
+GRID_DEFAULTS = {"global_sync": [False], "traffic": [None], "link": [None], "seed": [None], "variant": [None]}
 # Grid keys whose default None passes nothing, so the value of the config applies. Only runs that set them have them
 # in params.json, and runs.csv only has their columns if a run sets them.
-OPTIONAL_KEYS = ("traffic", "link", "seed")
+OPTIONAL_KEYS = ("traffic", "link", "seed", "variant")
 # Allowed values of traffic and link in MATSim's spelling (DSim needs it, rust ignores the case) with their short form
 # in run ids. Both forms (in any case) are accepted in experiment definitions and by --only.
 TRAFFIC_DYNAMICS = {"queue": "queue", "kinematicWaves": "kw"}
@@ -47,7 +47,7 @@ LINK_DYNAMICS = {"FIFO": "fifo", "PassingQ": "pq"}
 SHORT_NAMES = {"traffic": TRAFFIC_DYNAMICS, "link": LINK_DYNAMICS}
 # Keys of an experiment definition. config, run_env and extra_args are applied on top of the settings.
 EXPERIMENT_KEYS = {"name", "comment", "grid", "repetitions", "iterations", "time_limit", "config", "run_env",
-                   "extra_args"}
+                   "extra_args", "variants"}
 # run_env variables whose file is copied into <exp>/<directory>/<sha12>/ like the binary, so that rebuilding it does
 # not change queued jobs.
 SNAPSHOT_ENV = {"TRIPS_JAR": "trips-jar", "ROUTER_JAR": "router-jar", "ROUTER_CLASSPATH": "router-classpath"}
@@ -79,6 +79,7 @@ class Run:
     traffic: str | None = None    # traffic dynamics, key of TRAFFIC_DYNAMICS
     link: str | None = None       # link dynamics, key of LINK_DYNAMICS
     seed: int | None = None       # random seed
+    variant: str | None = None    # name of an argument set of [variants]
 
     @property
     def run_id(self) -> str:
@@ -87,6 +88,7 @@ class Run:
             f"_traffic-{TRAFFIC_DYNAMICS[self.traffic]}" if self.traffic is not None else "",
             f"_link-{LINK_DYNAMICS[self.link]}" if self.link is not None else "",
             f"_seed-{self.seed}" if self.seed is not None else "",
+            f"_variant-{self.variant}" if self.variant is not None else "",
         ])
         return (f"{self.pct}pct_{self.method}_p{self.parts:03d}"
                 f"_score-{on_off(self.scoring)}_events-{on_off(self.events)}{optional}_r{self.rep}")
@@ -97,7 +99,8 @@ class Run:
 
     def sort_key(self) -> tuple:
         return (self.pct, self.method, self.parts, not self.scoring, self.events, self.global_sync,
-                self.traffic or "", self.link or "", -1 if self.seed is None else self.seed, self.rep)
+                self.traffic or "", self.link or "", -1 if self.seed is None else self.seed, self.variant or "",
+                self.rep)
 
 
 def on_off(value: bool) -> str:
@@ -195,6 +198,7 @@ def expand_runs(exp: dict) -> list[Run]:
     if not grids:
         sys.exit("Experiment has no [[grid]] block.")
     runs = {}
+    variant_names = set(variants(exp))
     for i, grid in enumerate(grids):
         unknown = set(grid) - set(GRID_KEYS) - {"repetitions"}
         missing = set(GRID_KEYS) - set(grid) - set(GRID_DEFAULTS)
@@ -206,7 +210,7 @@ def expand_runs(exp: dict) -> list[Run]:
             v = dict(zip(GRID_KEYS, combination))
             if int(v["parts"]) < 1:
                 sys.exit(f"[[grid]] block {i + 1}: parts must be at least 1, got {v['parts']}")
-            options = {key: grid_option(key, v[key], i) for key in OPTIONAL_KEYS}
+            options = {key: grid_option(key, v[key], i, variant_names) for key in OPTIONAL_KEYS}
             for rep in range(1, repetitions + 1):
                 run = Run(int(v["pct"]), int(v["parts"]), str(v["method"]), bool(v["scoring"]), bool(v["events"]),
                           bool(v["global_sync"]), rep, **options)
@@ -214,13 +218,19 @@ def expand_runs(exp: dict) -> list[Run]:
     return sorted(runs.values(), key=Run.sort_key)
 
 
-def grid_option(key: str, value, block: int):
-    """Value of an optional grid key: None (not set), traffic and link in MATSim's spelling, seed as int."""
+def grid_option(key: str, value, block: int, variant_names: set[str] = frozenset()):
+    """Value of an optional grid key: None (not set), traffic and link in MATSim's spelling, seed as int, variant as a
+    name of [variants]."""
     if value is None:
         return None
     if key == "seed":
         if isinstance(value, bool) or not isinstance(value, int):
             sys.exit(f"[[grid]] block {block + 1}: seed must be an integer, got {value!r}")
+        return value
+    if key == "variant":
+        if value not in variant_names:
+            sys.exit(f"[[grid]] block {block + 1}: variant must be one of {sorted(variant_names)} "
+                     f"(names in [variants]), got {value!r}")
         return value
     names = SHORT_NAMES[key]
     for name, short in names.items():
@@ -262,6 +272,19 @@ def extra_args(exp: dict) -> list[str]:
     value = exp.get("extra_args", [])
     if not isinstance(value, list) or not all(isinstance(a, str) for a in value):
         sys.exit(f"extra_args must be a list of strings, got {value!r}")
+    return value
+
+
+def variants(exp: dict) -> dict[str, list[str]]:
+    """[variants]: names of argument sets that the grid key variant selects; they follow extra_args."""
+    value = exp.get("variants", {})
+    if not isinstance(value, dict):
+        sys.exit(f"variants must be a table of name = list of strings, got {value!r}")
+    for name, args in value.items():
+        if not re.fullmatch(r"[a-z0-9-]+", name):
+            sys.exit(f"variants: name {name!r} must match [a-z0-9-]+ (it is part of run ids and paths)")
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            sys.exit(f"variants.{name} must be a list of strings, got {args!r}")
     return value
 
 
@@ -450,6 +473,11 @@ def submit(args):
     iters = iterations(exp)
     text = comment(exp)
     args_extra = extra_args(exp)
+    variant_args = variants(exp)
+
+    def run_args(run: Run) -> list[str]:
+        """extra_args of the experiment, then the arguments of the run's variant."""
+        return args_extra + variant_args.get(run.variant, [])
 
     # check inputs
     problems = [f"binary {settings.binary} does not exist"] if not settings.binary.exists() else []
@@ -487,7 +515,8 @@ def submit(args):
         if todo:
             print("\nExample command:\n  " + shlex.join(sbatch_command(settings, name, exp_dir, todo[0],
                                                                        time_limit(exp, settings, todo[0]))))
-            env, _ = run_env(settings, todo[0], Snapshot(settings.binary, settings.binary, ""), {}, iters, args_extra)
+            env, _ = run_env(settings, todo[0], Snapshot(settings.binary, settings.binary, ""), {}, iters,
+                             run_args(todo[0]))
             print(f"\nrun.env of {todo[0].run_id} (with the original files, which submit copies into the "
                   f"experiment):\n" + textwrap.indent(env, "  "), end="")
         print("\nDry run, nothing submitted.")
@@ -513,7 +542,7 @@ def submit(args):
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / "result.json").unlink(missing_ok=True)
         limit = time_limit(exp, settings, run)
-        write_run_files(settings, name, run, run_dir, binary, env_snapshots, limit, iters, args_extra)
+        write_run_files(settings, name, run, run_dir, binary, env_snapshots, limit, iters, run_args(run))
         result = subprocess.run(sbatch_command(settings, name, exp_dir, run, limit),
                                 capture_output=True, text=True)
         if result.returncode != 0:
