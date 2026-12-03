@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Summary of the runs of integration/berlin-delays/run.sh (Berlin v7.1 1pct, iteration 0, pt delays, rerouting).
 
-Reads, for each run <root>/<RUN> (base, base-pretrip, delays, delays-pretrip, delays-invehicle; missing runs and
-missing files are skipped):
+Reads, for each run (base, base-pretrip, delays, delays-pretrip, delays-invehicle; missing runs and missing files
+are skipped), in one of two layouts:
 
-- sim/output_trips.csv.zst, sim/output_legs.csv.zst (MATSim TripsAndLegsCsvWriter),
-- sim/instrument/instrument_process_controller.csv (wall time of the mobsim),
-- router/requests.csv.gz (log of the routing requests of the router),
-- sim/output_events/events.<rank>.xml.zst (only delays-invehicle, streamed, only two event types).
+- local, <root>/<RUN>/ with the simulation in sim/ and one request log router/requests.csv.gz,
+- cluster experiment, <dir>/runs/<run_id>/ with the simulation in output/ and one request log per router,
+  routers/<node>/requests.csv.gz (all concatenated); the RUN is `variant` in params.json, runs without it are skipped.
 
-Writes <root>/summary.md:
+The files of a run:
+
+- <sim>/output_trips.csv.zst, <sim>/output_legs.csv.zst (MATSim TripsAndLegsCsvWriter),
+- <sim>/instrument/instrument_process_controller.csv (wall time of the mobsim),
+- the request logs of the router(s),
+- <sim>/output_events/events.<rank>.xml.zst (only delays-invehicle, streamed, only two event types).
+
+Writes <root>/summary.md (or <dir>/summary.md):
 
 1. per run: pt trips, travel time, mobsim wall time, routing requests and their durations; requests per hour,
 2. pairs of runs (delays vs base, delays-pretrip vs base-pretrip, delays-invehicle vs delays-pretrip) per trip,
@@ -19,12 +25,14 @@ Writes <root>/summary.md:
 Run in src/main/python:
 
     uv run --group analysis python scripts/berlin_delays.py ../../../output/integration/berlin-delays
+    uv run --group analysis python scripts/berlin_delays.py --experiment <fetched experiment dir>
 """
 
 from __future__ import annotations
 
 import argparse
 import io
+import json
 import re
 from pathlib import Path
 
@@ -72,8 +80,32 @@ def read_csv(path: Path, **kwargs) -> pd.DataFrame | None:
     return pd.read_csv(path, **kwargs)
 
 
+def sim_dir(run: Path) -> Path:
+    """Simulation output of a run: output/ in the cluster layout, sim/ in the local one."""
+    return run / "output" if (run / "params.json").exists() else run / "sim"
+
+
+def request_logs(run: Path) -> list[Path]:
+    """Request logs of a run: one per router in the cluster layout, router/requests.csv.gz in the local one."""
+    if (run / "params.json").exists():
+        return sorted(run.glob("routers/*/requests.csv.gz"))
+    return [run / "router" / "requests.csv.gz"]
+
+
+def experiment_runs(experiment: Path) -> dict[str, Path]:
+    """Runs of a cluster experiment by their `variant` in params.json (runs without a known variant are skipped)."""
+    runs = {}
+    for params in sorted((experiment / "runs").glob("*/params.json")):
+        variant = json.loads(params.read_text()).get("variant")
+        if variant in RUNS:
+            runs[variant] = params.parent
+        else:
+            print(f"skipping {params.parent.name}: unknown variant {variant!r}")
+    return {n: runs[n] for n in RUNS if n in runs}
+
+
 def load_trips(run: Path) -> pd.DataFrame | None:
-    trips = read_csv(run / "sim" / "output_trips.csv.zst", sep=";", dtype=TRIP_IDS)
+    trips = read_csv(sim_dir(run) / "output_trips.csv.zst", sep=";", dtype=TRIP_IDS)
     if trips is not None:
         trips["dep"] = seconds(trips["dep_time"])
         trips["trav"] = seconds(trips["trav_time"])
@@ -82,7 +114,7 @@ def load_trips(run: Path) -> pd.DataFrame | None:
 
 
 def load_legs(run: Path) -> pd.DataFrame | None:
-    legs = read_csv(run / "sim" / "output_legs.csv.zst", sep=";", dtype=LEG_IDS)
+    legs = read_csv(sim_dir(run) / "output_legs.csv.zst", sep=";", dtype=LEG_IDS)
     if legs is not None:
         legs["dep"] = seconds(legs["dep_time"])
         legs["end"] = legs["dep"] + seconds(legs["trav_time"])
@@ -90,11 +122,13 @@ def load_legs(run: Path) -> pd.DataFrame | None:
 
 
 def load_requests(run: Path) -> pd.DataFrame | None:
-    return read_csv(run / "router" / "requests.csv.gz", dtype=REQUEST_IDS)
+    logs = [read_csv(path, dtype=REQUEST_IDS) for path in request_logs(run)]
+    logs = [log for log in logs if log is not None]
+    return pd.concat(logs, ignore_index=True) if logs else None
 
 
 def mobsim_seconds(run: Path) -> float:
-    path = run / "sim" / "instrument" / "instrument_process_controller.csv"
+    path = sim_dir(run) / "instrument" / "instrument_process_controller.csv"
     if not path.exists():
         return np.nan
     data = pd.read_csv(path)
@@ -112,7 +146,7 @@ def line_sequences(legs: pd.DataFrame) -> pd.Series:
 
 def read_events(run: Path) -> dict[str, pd.DataFrame] | None:
     """Stream the events of all ranks; keep only the two types needed for the forecast limit."""
-    files = sorted((run / "sim" / "output_events").glob("events.*.xml.zst"))
+    files = sorted((sim_dir(run) / "output_events").glob("events.*.xml.zst"))
     if not files:
         return None
     starts, departs = [], []
@@ -193,14 +227,14 @@ def pair_table(trips: dict, legs: dict) -> str:
 
 # 3. forecast limit
 
-def forecast_limit(root: Path, trips: dict, legs: dict, requests: dict, interval: float) -> str:
+def forecast_limit(runs: dict[str, Path], trips: dict, legs: dict, requests: dict, interval: float) -> str:
     inv, pre = "delays-invehicle", "delays-pretrip"
     if any(x.get(inv) is None for x in (trips, legs)) or trips.get(pre) is None or legs.get(pre) is None:
         return "Needs delays-invehicle and delays-pretrip (trips and legs); skipped."
     req = requests.get(inv)
     if req is None or req.empty:
         return "No requests in delays-invehicle; skipped."
-    events = read_events(root / inv)
+    events = read_events(runs[inv])
     if events is None:
         return "No events in delays-invehicle; skipped."
 
@@ -271,11 +305,17 @@ def forecast_limit(root: Path, trips: dict, legs: dict, requests: dict, interval
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("root", type=Path, help="output/integration/berlin-delays")
+    parser.add_argument("root", type=Path, nargs="?", help="output/integration/berlin-delays (local layout)")
+    parser.add_argument("--experiment", type=Path, help="fetched cluster experiment (runs/<run_id>/), instead of root")
     parser.add_argument("--interval", type=float, default=60, help="snapshot interval in s (b = snapshot_id * interval)")
     args = parser.parse_args()
-
-    runs = {n: args.root / n for n in RUNS if (args.root / n).is_dir()}
+    if (args.root is None) == (args.experiment is None):
+        parser.error("give either root or --experiment")
+    if args.experiment is not None:
+        args.root = args.experiment
+        runs = experiment_runs(args.root)
+    else:
+        runs = {n: args.root / n for n in RUNS if (args.root / n).is_dir()}
     trips = {n: load_trips(r) for n, r in runs.items()}
     legs = {n: load_legs(r) for n, r in runs.items()}
     requests = {n: load_requests(r) for n, r in runs.items()}
@@ -285,7 +325,7 @@ def main() -> None:
            "## Runs\n", run_table(runs, trips, requests),
            "\n## Pairs\n\nDifference a - b of the travel time of the trips that are pt in a or b.\n",
            pair_table(trips, legs),
-           "\n## Forecast limit in delays-invehicle\n", forecast_limit(args.root, trips, legs, requests, args.interval)]
+           "\n## Forecast limit in delays-invehicle\n", forecast_limit(runs, trips, legs, requests, args.interval)]
     (args.root / "summary.md").write_text("\n".join(out) + "\n")
     print(f"wrote {args.root / 'summary.md'}")
 
