@@ -7,7 +7,7 @@ missing files are skipped):
 - sim/output_trips.csv.zst, sim/output_legs.csv.zst (MATSim TripsAndLegsCsvWriter),
 - sim/instrument/instrument_process_controller.csv (wall time of the mobsim),
 - router/requests.csv.gz (log of the routing requests of the router),
-- sim/output_events/events.<rank>.xml.zst (only delays-invehicle, streamed, only four event types).
+- sim/output_events/events.<rank>.xml.zst (only delays-invehicle, streamed, only two event types).
 
 Writes <root>/summary.md:
 
@@ -34,7 +34,7 @@ import zstandard
 
 RUNS = ["base", "base-pretrip", "delays", "delays-pretrip", "delays-invehicle"]
 PAIRS = [("delays", "base"), ("delays-pretrip", "base-pretrip"), ("delays-invehicle", "delays-pretrip")]
-EVENT_TYPES = ("TransitDriverStarts", "VehicleDepartsAtFacility", "PersonEntersVehicle", "PersonLeavesVehicle")
+EVENT_TYPES = ("TransitDriverStarts", "VehicleDepartsAtFacility")
 ATTRIBUTE = re.compile(r'(\w+)="([^"]*)"')
 # ids stay strings, also where they look like numbers
 TRIP_IDS = {c: str for c in ("person", "trip_id", "start_link", "end_link", "first_pt_boarding_stop",
@@ -111,11 +111,11 @@ def line_sequences(legs: pd.DataFrame) -> pd.Series:
 
 
 def read_events(run: Path) -> dict[str, pd.DataFrame] | None:
-    """Stream the events of all ranks; keep only the four types needed for the forecast limit."""
+    """Stream the events of all ranks; keep only the two types needed for the forecast limit."""
     files = sorted((run / "sim" / "output_events").glob("events.*.xml.zst"))
     if not files:
         return None
-    starts, departs, enters, leaves = [], [], [], []
+    starts, departs = [], []
     for path in files:
         with path.open("rb") as file:
             for line in io.TextIOWrapper(zstandard.ZstdDecompressor().stream_reader(file), encoding="utf-8"):
@@ -128,17 +128,11 @@ def read_events(run: Path) -> dict[str, pd.DataFrame] | None:
                 time = float(a["time"])
                 if kind == "TransitDriverStarts":
                     starts.append((a["vehicleId"], a["transitLineId"], a["transitRouteId"]))
-                elif kind == "VehicleDepartsAtFacility":
-                    departs.append((time, a["vehicle"], a["facility"], float(a.get("delay", 0))))
-                elif kind == "PersonEntersVehicle":
-                    enters.append((a["person"], a["vehicle"], time))
                 else:
-                    leaves.append((a["person"], a["vehicle"], time))
+                    departs.append((time, a["vehicle"], a["facility"], float(a.get("delay", 0))))
     return {
         "starts": pd.DataFrame(starts, columns=["vehicle", "line", "route"]).drop_duplicates("vehicle"),
         "departs": pd.DataFrame(departs, columns=["time", "vehicle", "facility", "delay"]),
-        "enters": pd.DataFrame(enters, columns=["person", "vehicle", "enter"]),
-        "leaves": pd.DataFrame(leaves, columns=["person", "vehicle", "leave"]),
     }
 
 
@@ -210,20 +204,15 @@ def forecast_limit(root: Path, trips: dict, legs: dict, requests: dict, interval
     if events is None:
         return "No events in delays-invehicle; skipped."
 
-    stays = events["enters"].merge(events["leaves"], on=["person", "vehicle"])
-    stays = stays[stays["leave"] >= stays["enter"]].merge(events["starts"], on="vehicle")
+    # in-vehicle requests: `now` lies in a pt leg of the person that ends at the link of the request, the transfer
+    # stop S (the legs of rust have no vehicle id; a request before the next trip starts at an activity)
     r = req.reset_index().rename(columns={"index": "row"})
-    joined = r.merge(stays, on="person")
-    joined = joined[(joined["enter"] <= joined["now"]) & (joined["now"] <= joined["leave"])]
-    in_vehicle = joined.drop_duplicates("row").copy()
-    text = (f"Requests in delays-invehicle: {len(r)}, in a transit vehicle: {len(in_vehicle)}, "
-            f"before the trip: {len(r) - len(in_vehicle)}.\n\n")
-
-    # transfer stop S: egress of the pt leg with that vehicle that contains `now`
     pt_legs = legs[inv][legs[inv]["transit_line"].notna()]
-    cand = in_vehicle.merge(pt_legs, left_on=["person", "vehicle"], right_on=["person", "vehicle_id"])
-    cand["inside"] = (cand["dep"] <= cand["now"]) & (cand["now"] <= cand["end"])
-    cand = cand.sort_values("inside", ascending=False).drop_duplicates("row")
+    cand = r.merge(pt_legs, on="person", suffixes=("", "_leg"))
+    cand = cand[(cand["dep"] <= cand["now"]) & (cand["now"] <= cand["end"]) & (cand["end_link"] == cand["from_link"])]
+    cand = cand.drop_duplicates("row").copy()
+    text = (f"Requests in delays-invehicle: {len(r)}, in a transit vehicle (`now` in a pt leg of the person that "
+            f"ends at `from_link`): {len(cand)}, others: {len(r) - len(cand)}.\n\n")
     cand["S"] = cand["egress_stop_id"]
     cand["A"] = cand["departure_time"]
     cand["b"] = cand["snapshot_id"] * interval
@@ -252,7 +241,7 @@ def forecast_limit(root: Path, trips: dict, legs: dict, requests: dict, interval
             if len(ok):
                 hit = ok.sort_values("time").iloc[0]
         found.append(hit)
-    matched["affected"] = [h is not None for h in found]
+    matched["affected"] = pd.Series([h is not None for h in found], index=matched.index, dtype=bool)
     matched["scheduled"] = [h["scheduled"] if h is not None else np.nan for h in found]
     matched["actual"] = [h["time"] if h is not None else np.nan for h in found]
 
@@ -263,9 +252,8 @@ def forecast_limit(root: Path, trips: dict, legs: dict, requests: dict, interval
     for label, sel in (("potentially affected", matched[matched["affected"]]), ("all matched", matched)):
         x = sel["arrival_diff"].dropna()
         rows.append([label, len(sel), int((x > 0).sum()), int((x == 0).sum()), int((x < 0).sum()), x.mean()])
-    text += f"In-vehicle requests: {len(in_vehicle)}, matched to a planned connection: {len(matched)}, " \
-            f"without match: {len(cand) - len(matched)} (no S in the legs: {len(in_vehicle) - len(cand)}), " \
-            f"potentially affected: {int(matched['affected'].sum())}.\n\n"
+    text += f"In-vehicle requests: {len(cand)}, matched to a planned connection: {len(matched)}, " \
+            f"without match: {len(cand) - len(matched)}, potentially affected: {int(matched['affected'].sum())}.\n\n"
     text += "Arrival in delays-invehicle against delays-pretrip (per request):\n\n"
     text += table(["set", "requests", "later", "equal", "earlier", "mean diff [s]"], rows)
     examples = matched[matched["affected"]].head(10)
