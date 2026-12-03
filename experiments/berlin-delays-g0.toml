@@ -1,0 +1,43 @@
+# The runs of experiments/berlin-delays.toml that send routing requests, with an information delay of 0 instead of
+# 120 s: Berlin v7.1, 1pct, iteration 0, 128 partitions, eight routers with timetable snapshots (heterogeneous job, see
+# "Runs with external pt routers" in scripts/cluster/README.md).
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml submit experiments/berlin-delays-g0.toml --dry-run
+
+comment = """
+As experiments/berlin-delays.toml, but with an information delay of 0 instead of 120 s (--information-delay 0): a
+request with departure time t names the snapshot of ⌊t / 60 s⌋, i.e. the router knows all delays observed up to the
+last full interval before the departure. Compared with berlin-delays, this shows how much the information delay costs
+the passengers, and how often the forecast limit matters when the information is fresh.
+
+Only the three variants with routing requests: base-pretrip, delays-pretrip and delays-invehicle. base and delays send
+no requests, so their results do not depend on the information delay (those of berlin-delays apply).
+
+With g = 0 a request waits in its router until the snapshot of its departure interval has arrived, and the
+partition of the agent may wait for the answer at the departure (no deadlock: snapshot k only has events before
+k * 60 s, see "Grenzkonvention" in docs/exogenous-pt-delays.md). That costs wall time, not results; the mobsim time
+and the waiting times in the request logs show how much.
+"""
+
+iterations = 1
+repetitions = 1
+
+extra_args = ["--interval", "60", "--information-delay", "0"]
+
+[time_limit]
+"1" = "00:30:00"
+
+[variants]
+base-pretrip = ["--horizon", "600"]
+delays-pretrip = ["--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1",
+                  "--horizon", "600"]
+delays-invehicle = ["--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1",
+                    "--horizon", "600", "--in-vehicle-rerouting"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [true]
+variant = ["base-pretrip", "delays-pretrip", "delays-invehicle"]
