@@ -459,6 +459,38 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
   matsim-all in `~/.m2`; the archived qsim-scaled-inflow runs keep their jar in `bin/`) and `pqb-integration` (a second
   checkout on `ph/run-routing`, merged). Left for the user to decide: `archive/validation-it0` (14.8 GB),
   `archive/dsim-validation-it0` (7.7 GB) and `routing-example` (1 GB, not fetched).
+- Exogenous pt delays on Berlin (2026-12-03, the user asked for it; design in `docs/exogenous-pt-delays.md`, local runs
+  by `integration/berlin-delays/run.sh`):
+  - Settings `cluster-delays.toml`: `run-routing.sh` with `routers = 8`, `ROUTER_THREADS = 24`,
+    `ROUTER_ARGS = "--request-log"` and the router config `integration/berlin-delays/router-config.xml`. `[fetch]`
+    `target = "output/cluster"` (local, not versioned, so `fetch` adds nothing to svn), extra files: trips, legs, the
+    request logs of all routers and the events of delays-invehicle.
+  - The runs differ only in arguments of the simulation, so cluster.py has the optional grid key `variant` (664c924):
+    `[variants]` in the experiment maps a name to a list of arguments, which come after `extra_args`; run ids end in
+    `_variant-<name>`.
+  - Cluster repo switched with the user's approval from main (ccbbe97) to `ph/timetable-updates` (d543a92); binary
+    `ac193e6ee0e5` (matsim-rust c7a5f223, built 2026-12-03). `./mvnw package` fails on the cluster: the parent POM
+    `org.matsim:matsim-all:2027.0-SNAPSHOT` (matsim-libs with timetable updates) exists only in the local `~/.m2`. So the
+    router jar `parallel-qsim-berlin-1.0-c36ad13.jar` was built locally and copied with rsync into the cluster repo root
+    (sha256 cee1e47617ff). A newer router jar has to go the same way.
+  - `berlin-delays`: 1pct, 128 partitions (metis-minconn-const), 8 routers with 24 threads each, every router on its own
+    node (9 nodes per job), Δ = 60 s, g = 120 s, variants base, base-pretrip, delays, delays-pretrip and
+    delays-invehicle (delays D01: p 0.446, mean 180 s, seed 1; horizon 600 s). Jobs 9733498-9733506 (even numbers).
+    `berlin-delays-g0`: the same with `--information-delay 0`, only base-pretrip, delays-pretrip and delays-invehicle
+    (without requests g changes nothing), jobs 9733508-9733512. Submitted on 2026-12-03, output in
+    `output/experiments/submit-berlin-delays{,-g0}.log`. All 8 completed (exit 0, 2.5-3.4 min), each with 8 request
+    logs and "Timetable stream ended" from all 8 routers, no failed request. 3.3G and 2.2G on the cluster; fetched on
+    2026-12-04 (283 and 236 MB); `berlin_delays.py --experiment` wrote `summary.md` next to the runs.
+  - Results: with g = 120, the trips (trip_id, main mode, departure, travel time) of all 5 variants are identical to the
+    local runs with 8 partitions and one router. g = 0 against g = 120: 0.3 % of the pt trips differ; delays-pretrip
+    -8.7 h (-0.77 s per pt trip) of the +610 h that the delays cost, delays-invehicle the same (-8.3 h); the gain of
+    in-vehicle rerouting is the same (-243 h).
+  - Wall time: `run_mobsim_phase` includes the wait at the initial barrier until all routers are up (27.7 s in base,
+    26-40 s in all runs), so compare `simulation::run` of rank 0 (the column "mobsim [s]" of `berlin_delays.py` is
+    `run_mobsim_phase`). `simulation::run` with g = 120: base 15.3 s (local, 8 partitions: 16.8), delays 14.5 (17.2),
+    base-pretrip 36.7 (61.2), delays-pretrip 46.9 (64.4), delays-invehicle 43.8 (61.8); with g = 0 83.1, 71.4 and 71.0.
+    Routing per request 6.4 ms on average (local 3.0), wait for the snapshot 244-320 ms with g = 120 (local 491-526)
+    and 591-757 ms with g = 0. One run per setting.
 - `~/scratch/rust-pt-routing` holds the older async-routing project. Its results are in
   `runs-svn/matsim-rust/async-routing-2026`.
 - Tools on the cluster: `uv` and `python3` (`~/scratch/miniforge3/bin`), `svn`, `rsync` 3.2.7, Slurm. Locally, `rsync`
@@ -493,10 +525,12 @@ The details are in [README.md](README.md).
   copied). `[run_env]`: `ROUTER_JAR` (or `ROUTER_CLASSPATH` + `ROUTER_CLASS`), `ROUTER_CONFIG`, optional
   `ROUTER_THREADS` (default CPUs of a router node), `ROUTER_MEMORY`, `ROUTER_DOMAIN` (default `ib.hlrn.de`, may be
   empty), `HORIZON`, `WORKER_THREADS` (`computational_setup.adapter_worker_threads`, from the old
-  `scripts/run-routing.sh`, which was deleted). The script runs one heterogeneous step
+  `scripts/run-routing.sh`, which was deleted), `ROUTER_ARGS` (extra arguments of every router, e.g. `--request-log`).
+  The script runs one heterogeneous step
   `srun --kill-on-bad-exit=1 --label sim : router` with `--cpus-per-task` = CPUs of a node per component, without
-  `--wait` (the user did not want it): the step ends with its last task. Not run on Lise yet (the user will test it
-  later): check that `--kill-on-bad-exit` and `--cpus-per-task` work in the het step. Rust retries
+  `--wait` (the user did not want it): the step ends with its last task. Runs on Lise: `routing-example` (job 9701296,
+  exit 0) and `berlin-delays` with 8 router nodes (2026-12-03, see above); a task that fails, which
+  `--kill-on-bad-exit` is for, has not happened yet. Rust retries
   connections for `computational_setup.retry_time_seconds` (default 600 s). Shutdown: matsim-rust up to faa369b0
   sends it before writing the output (`Controller::run`), so the routers end first; matsim-vsp/matsim-rust#356
   moves it to the end of `run` (open on 2026-11-17; after the merge `cargo update -p matsim-rust`). Router output in
