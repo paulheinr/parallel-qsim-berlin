@@ -486,11 +486,11 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
     -8.7 h (-0.77 s per pt trip) of the +610 h that the delays cost, delays-invehicle the same (-8.3 h); the gain of
     in-vehicle rerouting is the same (-243 h).
   - Wall time: `run_mobsim_phase` includes the wait at the initial barrier until all routers are up (27.7 s in base,
-    26-40 s in all runs), so compare `simulation::run` of rank 0 (the column "mobsim [s]" of `berlin_delays.py` is
-    `run_mobsim_phase`). `simulation::run` with g = 120: base 15.3 s (local, 8 partitions: 16.8), delays 14.5 (17.2),
-    base-pretrip 36.7 (61.2), delays-pretrip 46.9 (64.4), delays-invehicle 43.8 (61.8); with g = 0 83.1, 71.4 and 71.0.
-    Routing per request 6.4 ms on average (local 3.0), wait for the snapshot 244-320 ms with g = 120 (local 491-526)
-    and 591-757 ms with g = 0. One run per setting.
+    26-40 s in all runs), so compare `simulation::run` of rank 0 (the column "sim loop [s]" of `berlin_delays.py`,
+    since 2026-12-04; before it was "mobsim [s]", `run_mobsim_phase`). `simulation::run` with g = 120: base 15.3 s
+    (local, 8 partitions: 16.8), delays 14.5 (17.2), base-pretrip 36.7 (61.2), delays-pretrip 46.9 (64.4),
+    delays-invehicle 43.8 (61.8); with g = 0 83.1, 71.4 and 71.0. Routing per request 6.4 ms on average (local 3.0),
+    wait for the snapshot 244-320 ms with g = 120 (local 491-526) and 591-757 ms with g = 0. One run per setting.
 - `~/scratch/rust-pt-routing` holds the older async-routing project. Its results are in
   `runs-svn/matsim-rust/async-routing-2026`.
 - Tools on the cluster: `uv` and `python3` (`~/scratch/miniforge3/bin`), `svn`, `rsync` 3.2.7, Slurm. Locally, `rsync`

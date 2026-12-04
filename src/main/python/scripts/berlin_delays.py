@@ -11,13 +11,15 @@ are skipped), in one of two layouts:
 The files of a run:
 
 - <sim>/output_trips.csv.zst, <sim>/output_legs.csv.zst (MATSim TripsAndLegsCsvWriter),
-- <sim>/instrument/instrument_process_controller.csv (wall time of the mobsim),
+- <sim>/instrument/instrument_process_0.csv (wall time of the simulation loop, the span simulation::run of rank 0;
+  run_mobsim_phase of the controller also includes the wait at the initial barrier until all routers are up),
 - the request logs of the router(s),
 - <sim>/output_events/events.<rank>.xml.zst (only delays-invehicle, streamed, only two event types).
 
 Writes <root>/summary.md (or <dir>/summary.md):
 
-1. per run: pt trips, travel time, mobsim wall time, routing requests and their durations; requests per hour,
+1. per run: pt trips, travel time, wall time of the simulation loop, routing requests and their durations; requests
+   per hour,
 2. pairs of runs (delays vs base, delays-pretrip vs base-pretrip, delays-invehicle vs delays-pretrip) per trip,
 3. the limit of the forecast in delays-invehicle: requests from a vehicle whose planned connection had a departure that
    was overdue in the snapshot (scheduled before its bound b) but actually still reachable (actual >= b and > A).
@@ -127,15 +129,14 @@ def load_requests(run: Path) -> pd.DataFrame | None:
     return pd.concat(logs, ignore_index=True) if logs else None
 
 
-def mobsim_seconds(run: Path) -> float:
-    path = sim_dir(run) / "instrument" / "instrument_process_controller.csv"
+def loop_seconds(run: Path) -> float:
+    """Wall time of the simulation loop: the span simulation::run of rank 0."""
+    path = sim_dir(run) / "instrument" / "instrument_process_0.csv"
     if not path.exists():
         return np.nan
     data = pd.read_csv(path)
-    phase = data[data["func_name"] == "run_mobsim_phase"]
-    if phase.empty:
-        phase = data[(data["func_name"] == "run") & (data["rank"] == 0)]
-    return phase["duration_ns"].sum() / 1e9
+    loop = data[(data["target"] == "matsim_rust::simulation::simulation") & (data["func_name"] == "run")]
+    return loop["duration_ns"].sum() / 1e9
 
 
 def line_sequences(legs: pd.DataFrame) -> pd.Series:
@@ -178,7 +179,7 @@ def run_table(runs: dict[str, Path], trips: dict, requests: dict) -> str:
         pt = trips[name][trips[name]["main_mode"] == "pt"]["trav"] if trips.get(name) is not None else None
         req = requests.get(name)
         row = [name, len(pt) if pt is not None else "", pt.mean() if pt is not None else "",
-               pt.median() if pt is not None else "", mobsim_seconds(run)]
+               pt.median() if pt is not None else "", loop_seconds(run)]
         if req is None or req.empty:
             row += [0 if req is not None else ""] + [""] * 13
         else:
@@ -187,7 +188,7 @@ def run_table(runs: dict[str, Path], trips: dict, requests: dict) -> str:
                 x = req[column]
                 row += [x.mean(), x.median(), x.quantile(0.95), x.max()]
         rows.append(row)
-    header = ["run", "pt trips", "mean pt trav [s]", "median pt trav [s]", "mobsim [s]", "requests", "failed"]
+    header = ["run", "pt trips", "mean pt trav [s]", "median pt trav [s]", "sim loop [s]", "requests", "failed"]
     header += [f"{c} {s}" for c in ("routing", "wait", "total") for s in ("mean", "p50", "p95", "max")]
     text = table(header, rows)
     hours = {n: (r["now"] // 3600).astype(int).value_counts() for n, r in requests.items() if r is not None}
