@@ -11,6 +11,7 @@ analysis = [
     "jupyterlab>=4.6.4",
     "matplotlib>=3.11.2",
     "pandas>=3.0.6",
+    "pyarrow>=26.0.1",
     "seaborn>=0.13.2",
     "zstandard>=0.25.0",
 ]
