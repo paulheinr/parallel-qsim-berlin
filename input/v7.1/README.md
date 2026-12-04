@@ -4,6 +4,7 @@
 |---|---|---|
 | `berlin-v7.1.<pct>pct.config.yml` | rust | scaling experiments up to scaling-v6 (binpb inputs) |
 | `berlin-v7.1.<pct>pct.{pt,nopt}.config.yml` | rust | validation rust vs. DSim, later the new benchmark |
+| `berlin-v7.1.1pct.pt.trace.config.yml` | rust | as the pt config, with TRACE profiling (mobsim-b-trace) |
 | `berlin-v7.1-<pct>pct.{pt,nopt}.dsim.config.xml` | DSim, QSim | the same (QSim with `controller.mobsim=qsim`) |
 | `berlin-v7.1-0pct.plans.xml`, `berlin-v7.1.0pct.config.yml` | both | 0pct runs (empty population) |
 

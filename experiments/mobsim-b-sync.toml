@@ -1,0 +1,32 @@
+# Mobsim investigation, part B: synchronous routing (horizon 0) with eight routers, 1pct, 128 partitions.
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml \
+#       submit experiments/mobsim-b-sync.toml --dry-run
+
+comment = """
+Part B of the mobsim investigation, synchronous routing: --horizon 0 means that the agent asks the router when its
+activity ends and blocks at once. Berlin v7.1, 1pct, 128 partitions on metis-minconn-const, eight routers, scoring on,
+events off, one iteration, pt config with global sync. Binary ac193e6ee0e5 (matsim-rust c7a5f223), router jar
+cee1e47617ff. Variants: sync (no snapshots, no versions), sync-g120 (--interval 60 --information-delay 120) and
+sync-g0 (information delay 0). Two repetitions. The expected real-time ratio is about 600-750, so the loop takes 3-4
+min. Evaluation: src/main/python/scripts/mobsim_investigation.py.
+"""
+
+iterations = 1
+repetitions = 2
+
+[time_limit]
+"1" = "00:45:00"
+
+[variants]
+sync = ["--horizon", "0"]
+sync-g120 = ["--horizon", "0", "--interval", "60", "--information-delay", "120"]
+sync-g0 = ["--horizon", "0", "--interval", "60", "--information-delay", "0"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+variant = ["sync", "sync-g120", "sync-g0"]

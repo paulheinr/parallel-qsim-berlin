@@ -1,0 +1,28 @@
+# Mobsim investigation, part A0: does the current binary still reach scaling-v6 at 1pct, 128 partitions, without pt?
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-mobsim.toml \
+#       submit experiments/mobsim-a0.toml --dry-run
+
+comment = """
+Part A0 of the mobsim investigation: rust without routers, Berlin v7.1, 1pct, 128 partitions on metis-minconn-const,
+scoring on, one iteration, with the scaling config (input/v7.1/berlin-v7.1.1pct.config.yml: no transit, binpb inputs,
+global_sync false). Question: does the current binary (ac193e6ee0e5, matsim-rust c7a5f223) still reach the loop time of
+scaling-v6 at 128 partitions (1.8 s) and of scaling-v6-gsync (2.7 s)? global_sync false and true, events off, two
+repetitions each. Router jar of the later parts: cee1e47617ff (not used here).
+"""
+
+config = "input/{version}/berlin-{version}.{pct}pct.config.yml"
+
+iterations = 1
+repetitions = 2
+
+[time_limit]
+"1" = "00:15:00"
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+global_sync = [false, true]

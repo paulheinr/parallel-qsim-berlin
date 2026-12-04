@@ -1,0 +1,59 @@
+# Mobsim investigation, part B: rust with eight routers, 1pct, 128 partitions, step by step from no requests to delays.
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml \
+#       submit experiments/mobsim-b.toml --dry-run
+
+comment = """
+Part B of the mobsim investigation: rust with eight external pt routers (as berlin-delays), Berlin v7.1, 1pct, 128
+partitions on metis-minconn-const, scoring on, events off, one iteration, pt config with global sync. Binary
+ac193e6ee0e5 (matsim-rust c7a5f223), router jar cee1e47617ff. Variants (I(g) = --interval 60 --information-delay g):
+- adapter: routers connected, no requests, no snapshots.
+- snapshots: snapshot thread and stream (I(120)), no requests.
+- pretrip: preplanning 600 s before the departure without timetable versions, as in the HEART paper.
+- pretrip-g0, -g60, -g120, -g300, -g600: horizon 600 and I(g), with timetable versions.
+- delays-pretrip-g120, -g600: stop delays (probability 0.446, mean 180 s, seed 1) and horizon 600 and I(g).
+- delays-invehicle-g120: as delays-pretrip-g120 plus --in-vehicle-rerouting.
+Two repetitions for adapter, snapshots, pretrip, pretrip-g0 and pretrip-g120, one for the rest.
+Evaluation: src/main/python/scripts/mobsim_investigation.py.
+"""
+
+iterations = 1
+
+[time_limit]
+"1" = "00:30:00"
+
+[variants]
+adapter = []
+snapshots = ["--interval", "60", "--information-delay", "120"]
+pretrip = ["--horizon", "600"]
+pretrip-g0 = ["--horizon", "600", "--interval", "60", "--information-delay", "0"]
+pretrip-g60 = ["--horizon", "600", "--interval", "60", "--information-delay", "60"]
+pretrip-g120 = ["--horizon", "600", "--interval", "60", "--information-delay", "120"]
+pretrip-g300 = ["--horizon", "600", "--interval", "60", "--information-delay", "300"]
+pretrip-g600 = ["--horizon", "600", "--interval", "60", "--information-delay", "600"]
+delays-pretrip-g120 = ["--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1",
+                       "--horizon", "600", "--interval", "60", "--information-delay", "120"]
+delays-pretrip-g600 = ["--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1",
+                       "--horizon", "600", "--interval", "60", "--information-delay", "600"]
+delays-invehicle-g120 = ["--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1",
+                         "--horizon", "600", "--interval", "60", "--information-delay", "120",
+                         "--in-vehicle-rerouting"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+repetitions = 2
+variant = ["adapter", "snapshots", "pretrip", "pretrip-g0", "pretrip-g120"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+repetitions = 1
+variant = ["pretrip-g60", "pretrip-g300", "pretrip-g600", "delays-pretrip-g120", "delays-pretrip-g600",
+           "delays-invehicle-g120"]
