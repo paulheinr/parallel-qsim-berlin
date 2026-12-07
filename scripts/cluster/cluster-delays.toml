@@ -47,6 +47,7 @@ extra_files = [
     "runs/*/output/output_trips.csv.zst",
     "runs/*/output/output_legs.csv.zst",
     "runs/*/routers/*/requests.csv.gz",
+    "runs/*/routers/*/timetable.csv.gz",
     "runs/*/output/logs/log_process_0.txt",
     "runs/*_variant-delays-invehicle_*/output/output_events/*",
 ]

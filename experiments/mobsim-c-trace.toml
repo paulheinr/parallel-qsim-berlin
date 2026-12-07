@@ -1,0 +1,38 @@
+# Mobsim investigation, part C: one run with the timestamps of the routers and TRACE profiling of the simulation.
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml \
+#       submit experiments/mobsim-c-trace.toml --dry-run
+#
+# ROUTER_JAR: see mobsim-c.toml.
+
+comment = """
+Part C of the mobsim investigation, check of the lateness estimate: the routers write their timestamps (request log and
+--timetable-log, see mobsim-c) and the simulation writes TRACE spans (input/v7.1/berlin-v7.1.1pct.pt.trace.config.yml:
+blocking_recv per routing request in instrument/routing_process_<rank>.parquet). The evaluation estimates from the
+router logs alone when the simulation reaches the departure of a request (wall clock of the router against the sim time
+`now` of the requests) and whether the answer came too late; blocking_recv of the same request_uuid shows whether the
+agent really blocked. Otherwise as mobsim-c: pretrip-g120 (horizon 600, --interval 60 --information-delay 120), one run.
+Evaluation: src/main/python/scripts/mobsim_investigation.py.
+"""
+
+config = "input/{version}/berlin-{version}.{pct}pct.pt.trace.config.yml"
+
+iterations = 1
+repetitions = 1
+
+[time_limit]
+"1" = "00:45:00"
+
+[run_env]
+ROUTER_ARGS = "--request-log --timetable-log"
+
+[variants]
+pretrip-g120 = ["--horizon", "600", "--interval", "60", "--information-delay", "120"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+variant = ["pretrip-g120"]

@@ -1,0 +1,42 @@
+# Mobsim investigation, part C: the router side, with the timestamps of the request logs and the timetable logs.
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml \
+#       submit experiments/mobsim-c.toml --dry-run
+#
+# ROUTER_JAR is the newest parallel-qsim-berlin-1.0-*.jar of the cluster repo (settings): the jar with --timetable-log
+# has to be copied there first, and the dry-run shows which one is taken.
+
+comment = """
+Part C of the mobsim investigation: where the routers spend the time of a request and of a timetable delta. As
+mobsim-b (rust with eight external pt routers, Berlin v7.1, 1pct, 128 partitions on metis-minconn-const, scoring on,
+events off, one iteration, pt config with global sync, binary ac193e6ee0e5, matsim-rust c7a5f223), but with the router
+jar that writes timestamps: requests.csv.gz gets the unix times arrival, start, ready (version available), routing
+start and sent; timetable.csv.gz (--timetable-log) has one line per iteration start and delta (received, locked,
+applied, settled, done). Variants of mobsim-b: pretrip (horizon 600, no versions) and pretrip-g600, -g120, -g0 (horizon
+600, --interval 60, information delay g). Two repetitions. The loop times should match mobsim-b; otherwise the logs cost
+too much themselves.
+Evaluation: src/main/python/scripts/mobsim_investigation.py.
+"""
+
+iterations = 1
+
+[time_limit]
+"1" = "00:30:00"
+
+[run_env]
+ROUTER_ARGS = "--request-log --timetable-log"
+
+[variants]
+pretrip = ["--horizon", "600"]
+pretrip-g0 = ["--horizon", "600", "--interval", "60", "--information-delay", "0"]
+pretrip-g120 = ["--horizon", "600", "--interval", "60", "--information-delay", "120"]
+pretrip-g600 = ["--horizon", "600", "--interval", "60", "--information-delay", "600"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+repetitions = 2
+variant = ["pretrip", "pretrip-g0", "pretrip-g120", "pretrip-g600"]
