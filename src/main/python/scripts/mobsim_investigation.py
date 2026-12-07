@@ -15,6 +15,19 @@ Runs are grouped by setting, the run id without the trailing `_r<n>`. Tables (mi
    in the file name). The spans have no sim time (-1), but `timestamp` is the wall time in ns when the span closed, so
    each span is the interval [timestamp - duration, timestamp]. With global sync, the whole simulation stands while
    any rank blocks, so the union of these intervals over all ranks is the wall time that the waiting costs the loop.
+5. router time per request (requests.csv.gz with the columns *_ns, unix wall-clock ns of the router's node): queue,
+   version wait, requeue, routing and send, per setting, for requests that waited for their timetable version and
+   those that did not,
+6. lateness per run. With global sync the simulation runs in lockstep, so a request with `now` that arrives at
+   `arrival_ns` tells when the simulation reached sim time `now` on the clock of that router. Per router file, the
+   earliest arrival of each `now` (made monotone) gives wall_at(t) by interpolation. The lateness of a request is
+   sent_ns - wall_at(departure_time): > 0 means the answer came after the simulation had reached the departure, so the
+   agent most likely blocked. The union of the late intervals [wall_at(departure), sent] over all routers mixes the
+   clocks of the nodes (NTP),
+7. timetable deltas (timetable.csv.gz of each router): delay = received_ns - wall_at(60 * snapshot_id), i.e. how long
+   after the simulation reached the snapshot boundary the router received the delta, then lock wait, apply and settle,
+8. router threads, per run from the request logs: requests that waited more than 1 ms in the queue of the routing
+   threads before they were handled (start - arrival), and the most requests routed at the same time on one router.
 
 Run in src/main/python:
 
@@ -31,7 +44,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from berlin_delays import fmt, load_requests, loop_seconds as loop_seconds_csv, sim_dir, table
+from berlin_delays import REQUEST_IDS, fmt, load_requests, loop_seconds as loop_seconds_csv, request_logs, sim_dir, table
 
 SIM_SECONDS = 129600  # 36 h
 STEPS_PER_HOUR = 3600
@@ -197,6 +210,171 @@ def blocking_table(settings: dict[str, list[Path]]) -> str:
                   "union [s]", "union / loop"], rows)
 
 
+NS_COLUMNS = ["arrival_ns", "start_ns", "ready_ns", "routing_start_ns", "sent_ns"]
+
+
+def router_requests(run: Path) -> dict[Path, pd.DataFrame] | None:
+    """Request log of each router (key: router dir) with the *_ns columns as nullable int64, None if a log lacks
+    them (older runs) or there is none."""
+    logs = {}
+    for path in request_logs(run):
+        data = pd.read_csv(path, dtype={**REQUEST_IDS, **{c: "Int64" for c in NS_COLUMNS}})
+        if not set(NS_COLUMNS) <= set(data.columns):
+            return None
+        logs[path.parent] = data
+    return logs or None
+
+
+def wall_at_function(requests: pd.DataFrame):
+    """Function t [sim s] -> wall time [ns, float, NaN outside the range] when the simulation reached t, from the
+    earliest arrival of each `now`; None without usable requests.
+
+    Interpolated relative to the first arrival, since floats cannot hold unix ns exactly."""
+    data = requests[["now", "arrival_ns"]].dropna().sort_values("arrival_ns")
+    data = data.groupby("now", as_index=False)["arrival_ns"].min().sort_values("arrival_ns")
+    data = data[data["now"] > data["now"].cummax().astype(float).shift(fill_value=-np.inf)]
+    if len(data) < 2:
+        return None
+    base = int(data["arrival_ns"].iloc[0])
+    xs, ys = data["now"].to_numpy(float), (data["arrival_ns"].astype("int64") - base).to_numpy(float)
+    return lambda t: np.interp(t, xs, ys, left=np.nan, right=np.nan) + base
+
+
+def with_lateness(requests: pd.DataFrame) -> pd.DataFrame:
+    """Adds wall_dep_ns (wall_at(departure_time), NaN if unknown) and lateness_ns = sent_ns - wall_dep_ns."""
+    wall_at = wall_at_function(requests)
+    requests = requests.copy()
+    requests["wall_dep_ns"] = np.nan if wall_at is None else wall_at(requests["departure_time"].to_numpy(float))
+    requests["lateness_ns"] = requests["sent_ns"].astype("float64") - requests["wall_dep_ns"]
+    return requests
+
+
+def stats(x: pd.Series) -> list[float]:
+    """mean, p50, p95 and max of a series."""
+    return [x.mean(), x.quantile(0.5), x.quantile(0.95), x.max()]
+
+
+def router_time_pieces(req: pd.DataFrame) -> pd.DataFrame:
+    """Pieces of the time in the router [ms] per request; the pieces after the version wait are NaN if it did not wait."""
+    ms = lambda a, b: (req[a] - req[b]).astype("float64") / 1e6
+    return pd.DataFrame({"queue": ms("start_ns", "arrival_ns"), "version wait": ms("ready_ns", "start_ns"),
+                         "requeue": ms("routing_start_ns", "ready_ns"), "routing": req["routing_ms"].astype(float),
+                         "send": ms("sent_ns", "routing_start_ns") - req["routing_ms"]})
+
+
+def router_time_table(settings: dict[str, list[Path]]) -> str:
+    rows = []
+    for name, runs in settings.items():
+        logs = [log for r in runs if (rr := router_requests(r)) for log in rr.values()]
+        if not logs:
+            continue
+        req = pd.concat(logs, ignore_index=True)
+        req = req[req["status"] == "ok"]
+        pieces = router_time_pieces(req)
+        for group, mask in (("waited", req["ready_ns"].notna()), ("immediate", req["ready_ns"].isna())):
+            if not mask.any():
+                continue
+            row = [name, group, int(mask.sum())]
+            for piece in pieces.columns:
+                x = pieces.loc[mask, piece].dropna()
+                row += stats(x) if len(x) else [np.nan] * 4
+            rows.append(row)
+    if not rows:
+        return "No requests.csv.gz with the columns *_ns found; skipped."
+    header = ["setting", "group", "requests"] + [f"{p} {s}" for p in ("queue", "version wait", "requeue", "routing", "send")
+                                                for s in ("mean", "p50", "p95", "max")]
+    return "All repetitions, status ok, times in ms.\n\n" + table(header, rows)
+
+
+def lateness_table(settings: dict[str, list[Path]]) -> str:
+    rows = []
+    for name, runs in settings.items():
+        for run in runs:
+            logs = router_requests(run)
+            if logs is None:
+                continue
+            req = pd.concat([with_lateness(log) for log in logs.values()], ignore_index=True)
+            req = req[req["lateness_ns"].notna()]
+            late = req[req["lateness_ns"] > 0]
+            spans = pd.DataFrame({"end_ns": late["sent_ns"].astype("int64"),
+                                  "duration_ns": late["lateness_ns"].round().astype("int64")})
+            union, loop = union_seconds(spans), loop_seconds(run)
+            rows.append([run.name, name, len(req), f"{len(late) / len(req):.1%}" if len(req) else "",
+                         late["lateness_ns"].sum() / 1e9, late["lateness_ns"].quantile(0.95) / 1e6 if len(late) else np.nan,
+                         late["lateness_ns"].max() / 1e6 if len(late) else np.nan, union, loop,
+                         f"{union / loop:.0%}" if loop > 0 else ""])
+    if not rows:
+        return "No requests.csv.gz with the columns *_ns found; skipped."
+    return ("Requests with an estimate of wall_at(departure_time). The union mixes the clocks of the router nodes "
+            "(NTP).\n\n" + table(["run", "setting", "requests", "late", "sum late [s]", "p95 late [ms]", "max late [ms]",
+                                  "union [s]", "loop [s]", "union / loop"], rows))
+
+
+def delta_pieces(run: Path) -> pd.DataFrame | None:
+    """One row per delta of all routers of the run (delay and the phases in ms, settled), None without the files."""
+    logs, frames = router_requests(run), []
+    for router, requests in (logs or {}).items():
+        path = router / "timetable.csv.gz"
+        wall_at = wall_at_function(requests)
+        if not path.exists() or wall_at is None:
+            continue
+        data = pd.read_csv(path, dtype={c: "Int64" for c in ("received_ns", "locked_ns", "applied_ns", "done_ns")})
+        data = data[data["kind"] == "delta"]
+        ms = lambda a, b: (data[a] - data[b]).astype("float64") / 1e6
+        delay = (data["received_ns"].astype("float64")
+                 - wall_at(SNAPSHOT_INTERVAL * data["snapshot_id"].to_numpy(float))) / 1e6
+        frames.append(pd.DataFrame({"delay": delay, "lock wait": ms("locked_ns", "received_ns"),
+                                    "apply": ms("applied_ns", "locked_ns"), "settle": ms("done_ns", "applied_ns"),
+                                    "settled": data["settled"].astype("float64")}))
+    return pd.concat(frames, ignore_index=True) if frames else None
+
+
+def deltas_table(settings: dict[str, list[Path]]) -> str:
+    rows = []
+    for name, runs in settings.items():
+        frames = [f for f in (delta_pieces(r) for r in runs) if f is not None]
+        if not frames:
+            continue
+        data = pd.concat(frames, ignore_index=True)
+        row = [name, len(data)]
+        for piece in ("delay", "lock wait", "apply", "settle"):
+            x = data[piece].dropna()
+            row += [x.quantile(0.5), x.quantile(0.95), x.max()] if len(x) else [np.nan] * 3
+        rows.append(row + [data["settled"].mean(), data["settled"].max()])
+    if not rows:
+        return "No timetable.csv.gz (with requests.csv.gz columns *_ns) found; skipped."
+    header = ["setting", "deltas"] + [f"{p} {s}" for p in ("delay", "lock wait", "apply", "settle")
+                                      for s in ("p50", "p95", "max")] + ["settled mean", "settled max"]
+    return "All repetitions and routers, times in ms; delay = received - wall_at(60 * snapshot_id).\n\n" + table(header, rows)
+
+
+def max_concurrent(requests: pd.DataFrame) -> int:
+    """Most requests of one router log routed at the same time, from [routing_start_ns, + routing_ms]."""
+    start = requests["routing_start_ns"].dropna().astype("int64").to_numpy()
+    end = start + (requests.loc[requests["routing_start_ns"].notna(), "routing_ms"].to_numpy(float) * 1e6).astype("int64")
+    events = np.concatenate([np.stack([start, np.ones_like(start)], 1), np.stack([end, -np.ones_like(end)], 1)])
+    events = events[np.lexsort((events[:, 1], events[:, 0]))]  # an end before a start at the same time
+    return int(np.cumsum(events[:, 1]).max()) if len(events) else 0
+
+
+def threads_table(settings: dict[str, list[Path]]) -> str:
+    rows = []
+    for name, runs in settings.items():
+        for run in runs:
+            logs = router_requests(run)
+            if logs is None:
+                continue
+            req = pd.concat(logs.values(), ignore_index=True)
+            queue = ((req["start_ns"] - req["arrival_ns"]).astype("float64") / 1e6).dropna()
+            rows.append([run.name, name, len(queue), f"{(queue > 1).mean():.1%}" if len(queue) else "",
+                         queue.max() if len(queue) else np.nan, max(max_concurrent(log) for log in logs.values())])
+    if not rows:
+        return "No requests.csv.gz with the columns *_ns found; skipped."
+    return ("From the request logs: queue = start - arrival of a request (the time in the queue of the routing threads "
+            "before it was handled), concurrent = most requests routed at the same time on one router.\n\n"
+            + table(["run", "setting", "requests", "queue > 1 ms", "max queue [ms]", "max concurrent"], rows))
+
+
 def investigate(experiment: Path) -> Path:
     settings = settings_of(experiment)
     out = [f"# Mobsim investigation\n\nexperiment: `{experiment}`  \nsettings: {len(settings)}, runs: "
@@ -204,7 +382,11 @@ def investigate(experiment: Path) -> Path:
            "## Runs\n", runs_table(settings),
            "\n## Wall seconds per sim hour\n", hours_table(settings),
            "\n## Requests\n", requests_table(settings),
-           "\n## Blocking in the agents (blocking_recv)\n", blocking_table(settings)]
+           "\n## Blocking in the agents (blocking_recv)\n", blocking_table(settings),
+           "\n## Router time per request\n", router_time_table(settings),
+           "\n## Lateness of the answers\n", lateness_table(settings),
+           "\n## Timetable deltas\n", deltas_table(settings),
+           "\n## Router threads\n", threads_table(settings)]
     path = experiment / "investigation.md"
     path.write_text("\n".join(out) + "\n")
     return path
