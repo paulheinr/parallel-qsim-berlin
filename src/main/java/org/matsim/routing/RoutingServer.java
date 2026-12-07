@@ -72,7 +72,12 @@ public final class RoutingServer implements MATSimAppCommand {
     @Option(names = "--request-log", description = "Write one line per routing request with its durations to <output>/requests.csv.gz.")
     private boolean requestLog;
 
+    @Option(names = "--timetable-log", description = "Write one line per timetable delta and iteration start with its timestamps to "
+            + "<output>/timetable.csv.gz.")
+    private boolean timetableLog;
+
     static final String REQUEST_LOG_FILE = "requests.csv.gz";
+    static final String TIMETABLE_LOG_FILE = "timetable.csv.gz";
 
     public static void main(String[] args) {
         new RoutingServer().execute(args);
@@ -84,7 +89,8 @@ public final class RoutingServer implements MATSimAppCommand {
         Config matsimConfig = prepareConfig(ConfigUtils.loadConfig(config), output);
 
         RequestLog requests = requestLog ? RequestLog.open(output.resolve(REQUEST_LOG_FILE)) : RequestLog.OFF;
-        Running router = start(matsimConfig, new InetSocketAddress(port), threads, requests);
+        TimetableLog timetable = timetableLog ? TimetableLog.open(output.resolve(TIMETABLE_LOG_FILE)) : TimetableLog.OFF;
+        Running router = start(matsimConfig, new InetSocketAddress(port), threads, requests, timetable);
         Runtime.getRuntime().addShutdownHook(new Thread(router::stop, "router-jvm-shutdown"));
         router.awaitTermination();
         log.info("Router stopped");
@@ -126,8 +132,17 @@ public final class RoutingServer implements MATSimAppCommand {
      * Like {@link #start(Config, InetSocketAddress, int)}; {@code requestLog} is closed when the router stops.
      */
     static Running start(Config config, InetSocketAddress address, int threads, RequestLog requestLog) throws IOException, InterruptedException, ExecutionException {
+        return start(config, address, threads, requestLog, TimetableLog.OFF);
+    }
+
+    /**
+     * Like {@link #start(Config, InetSocketAddress, int, RequestLog)}, with a log of the timetable stream; both logs are
+     * closed when the router stops.
+     */
+    static Running start(Config config, InetSocketAddress address, int threads, RequestLog requestLog, TimetableLog timetableLog)
+            throws IOException, InterruptedException, ExecutionException {
         AtomicReference<Running> running = new AtomicReference<>();
-        Services services = createServices(config, () -> running.get().stop(), requestLog);
+        Services services = createServices(config, () -> running.get().stop(), requestLog, timetableLog);
         ExecutorService executor = createExecutor(services.routing(), threads);
         services.routing().useRoutingExecutor(executor);
         HealthStatusManager health = new HealthStatusManager();
@@ -136,10 +151,11 @@ public final class RoutingServer implements MATSimAppCommand {
                 .addService(services.routing())
                 .addService(health.getHealthService())
                 .addService(ProtoReflectionServiceV1.newInstance())
+                .addStreamTracerFactory(new ArrivalTracer())
                 .executor(executor);
         services.timetable().ifPresent(builder::addService);
         Server server = builder.build().start();
-        running.set(new Running(server, executor, health, requestLog));
+        running.set(new Running(server, executor, health, requestLog, timetableLog));
         health.setStatus("", ServingStatus.SERVING);
         health.setStatus(RoutingServiceGrpc.SERVICE_NAME, ServingStatus.SERVING);
         if (services.timetable().isPresent()) {
@@ -171,11 +187,18 @@ public final class RoutingServer implements MATSimAppCommand {
      * Like {@link #createServices(Config, Runnable)}, with a log of the requests.
      */
     static Services createServices(Config config, Runnable onShutdown, RequestLog requestLog) {
+        return createServices(config, onShutdown, requestLog, TimetableLog.OFF);
+    }
+
+    /**
+     * Like {@link #createServices(Config, Runnable, RequestLog)}, with a log of the timetable stream.
+     */
+    static Services createServices(Config config, Runnable onShutdown, RequestLog requestLog, TimetableLog timetableLog) {
         Scenario scenario = ScenarioUtils.loadScenario(config);
         Injector injector = createInjector(scenario);
         TimetableVersions versions = null;
         if (ConfigUtils.addOrGetModule(config, SwissRailRaptorConfigGroup.class).isUseTimetableUpdates()) {
-            versions = new TimetableVersions(injector.getInstance(SwissRailRaptor.class).getUnderlyingData());
+            versions = new TimetableVersions(injector.getInstance(SwissRailRaptor.class).getUnderlyingData(), timetableLog);
         }
         log.info("Timetable updates are {}", versions == null ? "off" : "on");
         return new Services(new RoutingService(injector, versions, onShutdown, requestLog),
@@ -225,9 +248,12 @@ public final class RoutingServer implements MATSimAppCommand {
         private final ExecutorService executor;
         private final HealthStatusManager health;
         private final RequestLog requestLog;
+        private final TimetableLog timetableLog;
 
-        private Running(Server server, ExecutorService executor, HealthStatusManager health, RequestLog requestLog) {
+        private Running(Server server, ExecutorService executor, HealthStatusManager health, RequestLog requestLog,
+                        TimetableLog timetableLog) {
             this.requestLog = requestLog;
+            this.timetableLog = timetableLog;
             this.server = server;
             this.executor = executor;
             this.health = health;
@@ -256,14 +282,19 @@ public final class RoutingServer implements MATSimAppCommand {
                 Thread.currentThread().interrupt();
             }
             executor.shutdownNow();
-            requestLog.close();
+            closeLogs();
         }
 
         void awaitTermination() throws InterruptedException {
             server.awaitTermination();
             executor.shutdown();
             executor.awaitTermination(RoutingUtils.STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            closeLogs();
+        }
+
+        private void closeLogs() {
             requestLog.close();
+            timetableLog.close();
         }
     }
 }

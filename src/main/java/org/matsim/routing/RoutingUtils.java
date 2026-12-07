@@ -1,5 +1,7 @@
 package org.matsim.routing;
 
+import java.time.Instant;
+
 /**
  * Constants and time conversions of the router.
  * <p>
@@ -23,7 +25,26 @@ public final class RoutingUtils {
 	public static final long NANOS_PER_SECOND = 1_000_000_000L;
 	public static final int SECONDS_PER_HOUR = 3600;
 
+	/** The wall clock and the monotonic clock at the same moment, taken once; see {@link #unixNs}. */
+	private static final long ANCHOR_UNIX_NS;
+	private static final long ANCHOR_NANO_TIME;
+
+	static {
+		Instant now = Instant.now();
+		ANCHOR_NANO_TIME = System.nanoTime();
+		ANCHOR_UNIX_NS = now.getEpochSecond() * NANOS_PER_SECOND + now.getNano();
+	}
+
 	private RoutingUtils() {
+	}
+
+	/**
+	 * A reading of {@link System#nanoTime()} as unix nanoseconds. All timing logs use it, so that the timestamps of the
+	 * router can be compared with those of the simulation. The wall clock is read only once (at class loading), so the
+	 * differences between two timestamps are those of the monotonic clock.
+	 */
+	public static long unixNs(long nanoTime) {
+		return ANCHOR_UNIX_NS + (nanoTime - ANCHOR_NANO_TIME);
 	}
 
 	/** Nanoseconds on the wire to whole seconds. */

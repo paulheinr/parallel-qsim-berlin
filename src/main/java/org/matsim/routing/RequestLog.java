@@ -30,7 +30,8 @@ final class RequestLog implements AutoCloseable {
     static final RequestLog OFF = new RequestLog(null);
 
     static final String HEADER = "request_id,person,departure_time,now,iteration,snapshot_id,from_link,to_link,mode,status,"
-            + "wait_ms,routing_ms,total_ms,pt_line,pt_route,pt_boarding,pt_access_stop,pt_egress_stop,arrival";
+            + "wait_ms,routing_ms,total_ms,pt_line,pt_route,pt_boarding,pt_access_stop,pt_egress_stop,arrival,"
+            + "arrival_ns,start_ns,ready_ns,routing_start_ns,sent_ns";
 
     private final BufferedWriter writer;
     private boolean closed;
@@ -50,10 +51,24 @@ final class RequestLog implements AutoCloseable {
     }
 
     /**
+     * The stamps of one request, readings of {@link System#nanoTime()}; null if not known: {@code arrival} for calls
+     * that did not come through gRPC, {@code ready} for requests that did not wait, {@code routingStart} for requests
+     * that were not routed.
+     *
+     * @param arrival      the call arrived at the transport, see {@link ArrivalTracer}
+     * @param start        the handler started
+     * @param ready        the timetable version became available
+     * @param routingStart right before the router was called
+     * @param sent         after the response or the error was handed to gRPC
+     */
+    record Stamps(Long arrival, long start, Long ready, Long routingStart, long sent) {
+    }
+
+    /**
      * @param status   null for ok
      * @param response null if the request failed
      */
-    void record(Request request, Status.Code status, Response response, long waitNs, long routingNs, long totalNs) {
+    void record(Request request, Status.Code status, Response response, long waitNs, long routingNs, long totalNs, Stamps stamps) {
         if (writer == null) {
             return;
         }
@@ -76,7 +91,8 @@ final class RequestLog implements AutoCloseable {
                 seconds(request.getDepartureTimeNs()), seconds(request.getNowNs()),
                 versioned ? Integer.toString(version.getIteration()) : "", versioned ? Long.toString(version.getSnapshotId()) : "",
                 request.getFromLinkId(), request.getToLinkId(), request.getMode(), status == null ? "ok" : status.name(),
-                millis(waitNs), millis(routingNs), millis(totalNs), pt[0], pt[1], pt[2], pt[3], pt[4], arrival);
+                millis(waitNs), millis(routingNs), millis(totalNs), pt[0], pt[1], pt[2], pt[3], pt[4], arrival,
+                unix(stamps.arrival()), unix(stamps.start()), unix(stamps.ready()), unix(stamps.routingStart()), unix(stamps.sent()));
         StringBuilder line = new StringBuilder();
         for (String field : fields) {
             line.append(escape(field)).append(',');
@@ -106,6 +122,10 @@ final class RequestLog implements AutoCloseable {
         } catch (IOException e) {
             log.warn("Could not close the request log: {}", e.toString());
         }
+    }
+
+    private static String unix(Long nanoTime) {
+        return nanoTime == null ? "" : Long.toString(RoutingUtils.unixNs(nanoTime));
     }
 
     private static String seconds(long ns) {

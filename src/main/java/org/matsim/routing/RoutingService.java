@@ -119,30 +119,40 @@ final class RoutingService extends RoutingServiceGrpc.RoutingServiceImplBase {
     @Override
     public void getRoute(Request request, StreamObserver<Response> responseObserver) {
         long start = System.nanoTime();
+        Long arrival = ArrivalTracer.ARRIVAL.get();
         logSimulationHour(nsToS(request.getNowNs()));
 
         if (!request.hasSnapshotVersion()) {
-            respond(request, null, null, responseObserver, start, false);
+            respond(request, null, null, responseObserver, arrival, start, null, false);
             return;
         }
         SnapshotVersion version = request.getSnapshotVersion();
         if (this.versions == null) {
-            sendError(request, responseObserver, start, 0, Status.FAILED_PRECONDITION.withDescription("The router runs without timetable updates, but the request names "
+            sendError(request, responseObserver, new RequestLog.Stamps(arrival, start, null, null, 0), 0, Status.FAILED_PRECONDITION.withDescription("The router runs without timetable updates, but the request names "
                     + "snapshot " + version.getSnapshotId() + " of iteration " + version.getIteration() + "."));
             return;
         }
         CompletableFuture<VersionedRaptorTimetable> timetable = this.versions.get(version.getIteration(), version.getSnapshotId());
         if (timetable.isDone()) {
             // the usual case: route at once in this thread
-            timetable.whenComplete((t, e) -> respond(request, t, e, responseObserver, start, false));
+            timetable.whenComplete((t, e) -> respond(request, t, e, responseObserver, arrival, start, null, false));
             return;
         }
         if (responseObserver instanceof ServerCallStreamObserver<Response> call) {
             // a client that gave up (e.g. its deadline) need not be routed for
             call.setOnCancelHandler(() -> timetable.cancel(false));
         }
-        // register callback at future; will be called once the future is complete
-        timetable.whenCompleteAsync((t, e) -> respond(request, t, e, responseObserver, start, true), this.routingExecutor);
+        // register callback at future; will be called once the future is complete. The first stage stamps the moment the
+        // version became available, in the thread that completes the future, before the hop to the routing executor.
+        timetable.handle((t, e) -> new Ready(t, e, System.nanoTime()))
+                .whenCompleteAsync((ready, ignored) -> respond(request, ready.timetable(), ready.error(), responseObserver, arrival, start, ready.nanoTime(), true),
+                        this.routingExecutor);
+    }
+
+    /**
+     * The outcome of the wait for a timetable version and when it was known.
+     */
+    private record Ready(VersionedRaptorTimetable timetable, Throwable error, long nanoTime) {
     }
 
     /**
@@ -150,7 +160,7 @@ final class RoutingService extends RoutingServiceGrpc.RoutingServiceImplBase {
      * wait for the timetable. Never throws, since it may run as the callback of a future.
      */
     private void respond(Request request, VersionedRaptorTimetable timetable, Throwable error, StreamObserver<Response> responseObserver,
-                         long startNs, boolean waited) {
+                         Long arrival, long startNs, Long ready, boolean waited) {
         long routingStart = System.nanoTime();
         long waitNs = waited ? routingStart - startNs : 0;
         if (error != null) {
@@ -158,10 +168,11 @@ final class RoutingService extends RoutingServiceGrpc.RoutingServiceImplBase {
             if (cause instanceof CancellationException) {
                 log.debug("Request {} was cancelled while it waited for its timetable version", request.getRequestId());
                 long now = System.nanoTime();
-                requestLog.record(request, Status.Code.CANCELLED, null, waitNs, 0, now - startNs);
+                requestLog.record(request, Status.Code.CANCELLED, null, waitNs, 0, now - startNs, new RequestLog.Stamps(arrival, startNs, ready, null, now));
                 return;
             }
-            sendError(request, responseObserver, startNs, waitNs, Status.FAILED_PRECONDITION.withDescription(cause.getMessage()).withCause(cause));
+            sendError(request, responseObserver, new RequestLog.Stamps(arrival, startNs, ready, null, 0), waitNs,
+                    Status.FAILED_PRECONDITION.withDescription(cause.getMessage()).withCause(cause));
             return;
         }
         Response response;
@@ -173,7 +184,7 @@ final class RoutingService extends RoutingServiceGrpc.RoutingServiceImplBase {
         } catch (RuntimeException e) {
             log.error("Routing failed", e);
             long routingFailedNs = System.nanoTime() - routingStart;
-            sendError(request, responseObserver, startNs, waitNs, routingFailedNs, Status.INTERNAL.withDescription("Routing failed: " + e).withCause(e));
+            sendError(request, responseObserver, new RequestLog.Stamps(arrival, startNs, ready, routingStart, 0), waitNs, routingFailedNs, Status.INTERNAL.withDescription("Routing failed: " + e).withCause(e));
             return;
         }
         try {
@@ -182,20 +193,26 @@ final class RoutingService extends RoutingServiceGrpc.RoutingServiceImplBase {
         } catch (RuntimeException e) {
             log.warn("Could not send the response, the call may have been cancelled: {}", e.toString());
         }
-        requestLog.record(request, null, response, waitNs, routingNs, System.nanoTime() - startNs);
+        long sent = System.nanoTime();
+        requestLog.record(request, null, response, waitNs, routingNs, sent - startNs, new RequestLog.Stamps(arrival, startNs, ready, routingStart, sent));
     }
 
-    private void sendError(Request request, StreamObserver<Response> responseObserver, long startNs, long waitNs, Status status) {
-        sendError(request, responseObserver, startNs, waitNs, 0, status);
+    /**
+     * Sends {@code status} as the error of the call; {@code stamps} gets its {@code sent} time here.
+     */
+    private void sendError(Request request, StreamObserver<Response> responseObserver, RequestLog.Stamps stamps, long waitNs, Status status) {
+        sendError(request, responseObserver, stamps, waitNs, 0, status);
     }
 
-    private void sendError(Request request, StreamObserver<Response> responseObserver, long startNs, long waitNs, long routingNs, Status status) {
+    private void sendError(Request request, StreamObserver<Response> responseObserver, RequestLog.Stamps stamps, long waitNs, long routingNs, Status status) {
         try {
             responseObserver.onError(status.asRuntimeException());
         } catch (RuntimeException e) {
             log.warn("Could not send the error {}, the call may have been cancelled: {}", status, e.toString());
         }
-        requestLog.record(request, status.getCode(), null, waitNs, routingNs, System.nanoTime() - startNs);
+        long sent = System.nanoTime();
+        requestLog.record(request, status.getCode(), null, waitNs, routingNs, sent - stamps.start(),
+                new RequestLog.Stamps(stamps.arrival(), stamps.start(), stamps.ready(), stamps.routingStart(), sent));
     }
 
     private void logSimulationHour(int now) {

@@ -43,14 +43,15 @@ final class TimetableUpdateService extends TimetableServiceGrpc.TimetableService
 
 			@Override
 			public void onNext(TimetableUpdate update) {
+				long received = System.nanoTime();
 				if (this.failed) {
 					return;
 				}
 				try {
 					switch (update.getUpdateCase()) {
 						case BASE_ROUTE -> versions.addBaseRoute(update.getBaseRoute());
-						case ITERATION_START -> versions.startIteration(update.getIterationStart().getIteration());
-						case DELTA -> versions.applyDelta(update.getDelta());
+						case ITERATION_START -> versions.startIteration(update.getIterationStart().getIteration(), received);
+						case DELTA -> versions.applyDelta(update.getDelta(), received);
 						case UPDATE_NOT_SET -> throw new IllegalArgumentException("A timetable update without content.");
 					}
 				} catch (IllegalArgumentException | IllegalStateException e) {

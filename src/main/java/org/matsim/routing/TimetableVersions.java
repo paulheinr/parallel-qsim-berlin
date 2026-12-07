@@ -75,12 +75,21 @@ final class TimetableVersions {
      * Why the store was closed, null while it is open.
      */
     private RuntimeException closed;
+    private final TimetableLog timetableLog;
 
     /**
      * @throws IllegalStateException if {@code data} was not created with {@code useTimetableUpdates}
      */
     TimetableVersions(SwissRailRaptorData data) {
+        this(data, TimetableLog.OFF);
+    }
+
+    /**
+     * @param timetableLog gets one record per iteration start and per delta, {@link TimetableLog#OFF} for none
+     */
+    TimetableVersions(SwissRailRaptorData data, TimetableLog timetableLog) {
         this.builder = VersionedRaptorTimetable.builder(data);
+        this.timetableLog = timetableLog;
     }
 
     /**
@@ -111,10 +120,23 @@ final class TimetableVersions {
      * iteration. Requests for versions of earlier iterations fail.
      */
     void startIteration(int iteration) {
+        startIteration(iteration, System.nanoTime());
+    }
+
+    /**
+     * Like {@link #startIteration(int)}; {@code receivedNanoTime} is when the message arrived ({@link System#nanoTime()}),
+     * for the {@link TimetableLog}.
+     */
+    void startIteration(int iteration, long receivedNanoTime) {
         List<Runnable> settled;
+        long locked;
+        long applied;
+        Integer baseRoutesLogged = null;
         synchronized (this) {
+            locked = System.nanoTime();
             requireOpen();
             if (this.builder != null) {
+                baseRoutesLogged = this.baseRoutes;
                 long start = System.nanoTime();
                 this.base = this.builder.build();
                 this.builder = null;
@@ -130,9 +152,11 @@ final class TimetableVersions {
             this.oldestSnapshotNeeded = 0;
             this.timetableVersions.clear();
             this.timetableVersions.put(0, this.base);
+            applied = System.nanoTime();
             settled = settlePending();
         }
         settled.forEach(Runnable::run);
+        this.timetableLog.record("iteration_start", iteration, 0, 0, null, baseRoutesLogged, receivedNanoTime, locked, applied, settled.size(), System.nanoTime());
         log.info("Iteration {} started on snapshot 0", iteration);
     }
 
@@ -140,8 +164,19 @@ final class TimetableVersions {
      * Applies the delta of the next snapshot of the current iteration and releases the versions no longer needed.
      */
     void applyDelta(TimetableDelta delta) {
+        applyDelta(delta, System.nanoTime());
+    }
+
+    /**
+     * Like {@link #applyDelta(TimetableDelta)}; {@code receivedNanoTime} is when the message arrived
+     * ({@link System#nanoTime()}), for the {@link TimetableLog}.
+     */
+    void applyDelta(TimetableDelta delta, long receivedNanoTime) {
         List<Runnable> settled;
+        long locked;
+        long applied;
         synchronized (this) {
+            locked = System.nanoTime();
             requireOpen();
             int k = delta.getSnapshotId();
             if (!this.started) {
@@ -173,6 +208,7 @@ final class TimetableVersions {
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("Snapshot " + k + " of iteration " + this.iteration + ": " + e.getMessage(), e);
             }
+            applied = System.nanoTime();
             this.timetableVersions.put(k, version);
             this.latestSnapshot = k;
             this.oldestSnapshotNeeded = oldest;
@@ -181,6 +217,8 @@ final class TimetableVersions {
             log.debug("Snapshot {} of iteration {}: {} changed departures, oldest needed snapshot {}", k, this.iteration, trips.size(), oldest);
         }
         settled.forEach(Runnable::run);
+        this.timetableLog.record("delta", delta.getIteration(), delta.getSnapshotId(), delta.getOldestNeededSnapshotId(), delta.getTripsCount(), null,
+                receivedNanoTime, locked, applied, settled.size(), System.nanoTime());
     }
 
     /**
