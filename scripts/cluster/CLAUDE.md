@@ -491,6 +491,59 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
     (local, 8 partitions: 16.8), delays 14.5 (17.2), base-pretrip 36.7 (61.2), delays-pretrip 46.9 (64.4),
     delays-invehicle 43.8 (61.8); with g = 0 83.1, 71.4 and 71.0. Routing per request 6.4 ms on average (local 3.0),
     wait for the snapshot 244-320 ms with g = 120 (local 491-526) and 591-757 ms with g = 0. One run per setting.
+- Mobsim investigation (2026-12-04 to 2026-12-07, the user asked for it: why the mobsim with routers is slower than in
+  the HEART paper). All runs: 1pct, 128 partitions (metis-minconn-const), scoring on, events off unless said, one
+  iteration, binary `ac193e6ee0e5` (matsim-rust c7a5f223), pt config with global sync. Fetched to the gitignored local
+  `output/cluster/<name>`. Evaluation: `uv run --group analysis python scripts/mobsim_investigation.py <dir> ...` in
+  `src/main/python` writes `investigation.md` next to the runs (loop = `simulation::run` of rank 0).
+  - Settings: `cluster-mobsim.toml` (`run-sim.sh`, no routers) for A, `cluster-delays.toml` for B and C; `[run_env]` in
+    an experiment overrides the settings (e.g. `ROUTER_ARGS`). The TRACE config
+    `input/v7.1/berlin-v7.1.1pct.pt.trace.config.yml` writes the spans per routing request (`blocking_recv` etc.) to
+    `output/instrument/routing_process_<rank>.parquet`, but also profiles of all ranks (about 2 GB per run). Do not
+    `fetch` TRACE experiments: `collect`, then `rsync --files-from` with the files of `[fetch]` plus
+    `instrument_process_{0,controller}.parquet` and `routing_process_*.parquet` (11 MB per run).
+  - `mobsim-a0` (jobs 9734931-9734934, scaling config with and without global sync): all 4 failed with the panic "No
+    scoring parameters configured for network mode truck"; `berlin-v7.1.1pct.config.yml` has no scoring section, which
+    matsim-rust needs since #343. Not fixed, still on the cluster (19M); A1 replaces it.
+  - `mobsim-a` (jobs 9734935-9734944, 10 runs, no routers): loop A1 (pt teleported, no global sync) 1.98 s, A2 (+ global
+    sync) 3.43, A3 (+ transit vehicles, queue/FIFO) 4.17, A4 (kinematicWaves/PassingQ as in the config) 3.75, A5 (+
+    events) 9.19. scaling-v6 at 128 partitions (iteration 0): 1.78 s, with global sync 2.67 s, so the binary has hardly
+    regressed. Events cost 5.4 s; berlin-delays ran with events on.
+  - `mobsim-b` (jobs 9735082-9735112, 16 runs, router jar cee1e47617ff), `mobsim-b-sync` (9735114-9735124, 6 runs,
+    horizon 0) and `mobsim-b-trace` (9735126-9735132, 4 runs, TRACE), submitted on 2026-12-04, all exit 0. Loop (median
+    of the repetitions): adapter 5.4 s, snapshots (interval 60, g = 120, no requests) 5.6, pretrip (horizon 600, no
+    versions) 21.4, pretrip-g600 25.2, -g300 27.1, -g120 31.7, -g60 39.4, -g0 67.9; delays-pretrip-g120 33.7, -g600
+    26.4, delays-invehicle-g120 33.1; synchronous (horizon 0) sync 258, sync-g120 303, sync-g0 316. Speedup of pretrip
+    over sync: 12.0 without versions, 9.6 at g = 120, 4.7 at g = 0 (HEART paper: 19.5 and 15.5). At g = 120 against
+    snapshots: the requests cost 16 s, the versions 3.7 s (g600 - pretrip), the smaller slack 6.5 s (g120 - g600).
+    TRACE costs a lot (pretrip 46.8 s, sync 278 s): use the TRACE runs only for the spans.
+  - Part C, timestamps of the routers (8d21367): `--request-log` also writes the unix ns `arrival_ns` (gRPC transport,
+    `ArrivalTracer`), `start_ns`, `ready_ns` (version available, only requests that waited), `routing_start_ns` and
+    `sent_ns`; `--timetable-log` writes `timetable.csv.gz`, one line per iteration start and delta (received, locked,
+    applied, settled, done). Router jar `parallel-qsim-berlin-1.0-9f5bec7.jar` (sha256 cc4a7c682cb7), built locally on
+    2026-12-07 and copied to the cluster repo root; cluster repo at 9f5bec7.
+  - `mobsim-c` (jobs 9743675-9743689, odd numbers; pretrip, -g0, -g120, -g600, two repetitions) and `mobsim-c-trace`
+    (job 9743691, pretrip-g120 with TRACE), submitted on 2026-12-07, all exit 0 in 2.2-3.1 min; fetched (244M and 58M,
+    the trace run by `rsync --files-from`). Loop as in mobsim-b (20.2, 25.5, 32.0, 68.2 s), so the logs cost nothing.
+  - Results of C:
+    - The routers are not the bottleneck: queue before `getRoute` p95 <= 0.25 ms (> 1 ms for 0.1-0.5 % of the
+      requests), requeue after the version p95 <= 0.3 ms, lock, apply and settle of a delta p95 <= 0.06 ms. A delta
+      arrives p50 0.3-4 ms, p95 20-32 ms after the simulation reached 60 k. Routing p50 1.6-2.3 ms, p95 20-26 ms. That
+      gRPC and the routing share one executor does not matter.
+    - The lateness estimate from the router logs alone (wall clock of the router against `now` of the requests) holds:
+      in mobsim-c-trace, 98 % of the 2,702 requests that blocked more than 1 ms (`blocking_recv`, joined by
+      `request_uuid`) are estimated late, 0.3 % of the others; estimate - blocking median -0.23 ms; router clocks within
+      0.2 ms of the simulation node (genoa1022: 1 ms). The union of the estimate is 78 % of the real one (15.1 of
+      19.4 s).
+    - Main finding: 2,570 requests per run (4.3 %) have `now == departure_time` (slack 0): trips after an activity of
+      duration 0 (the agent arrives after the planned end of the activity and leaves at once; previous trip mostly pt).
+      The horizon cannot send them earlier, 94 % of them block, and with global sync each one stalls all partitions
+      (p50 1.8 ms, p95 23 ms). Estimated late union with slack 0 / > 0: pretrip 10.4 / 0.35 s, g600 12.8 / 0.85, g120
+      12.4 / 3.4, g0 13.4 / 24.3 (real blocking in mobsim-c-trace 15.3 / 4.1). So of the about 15 s that the requests
+      add in pretrip, at least 10.4 s (about 13 s with the underestimate) are these requests. Not decided how to handle
+      them (ideas: ask earlier when the agent will be late, or a minimum slack before the departure). Tables: sections
+      "Lateness by slack" and "Check of the lateness estimate (TRACE)" of `mobsim_investigation.py`.
+    - Open: sim hour 0 takes 1.7-1.9 s with versions instead of 0.4 s; the first request (t = 0) blocks 1.5 s.
 - `~/scratch/rust-pt-routing` holds the older async-routing project. Its results are in
   `runs-svn/matsim-rust/async-routing-2026`.
 - Tools on the cluster: `uv` and `python3` (`~/scratch/miniforge3/bin`), `svn`, `rsync` 3.2.7, Slurm. Locally, `rsync`

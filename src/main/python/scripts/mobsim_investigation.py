@@ -27,7 +27,12 @@ Runs are grouped by setting, the run id without the trailing `_r<n>`. Tables (mi
 7. timetable deltas (timetable.csv.gz of each router): delay = received_ns - wall_at(60 * snapshot_id), i.e. how long
    after the simulation reached the snapshot boundary the router received the delta, then lock wait, apply and settle,
 8. router threads, per run from the request logs: requests that waited more than 1 ms in the queue of the routing
-   threads before they were handled (start - arrival), and the most requests routed at the same time on one router.
+   threads before they were handled (start - arrival), and the most requests routed at the same time on one router,
+9. lateness by slack = departure_time - now: the union of the late intervals of all requests, of those with slack 0
+   (sent at the departure itself, the horizon cannot move them earlier) and of those with slack > 0,
+10. check of the lateness estimate in TRACE runs: the spans blocking_recv carry the request_uuid (the request_id of
+    the request log), so each request has its measured blocking and its estimated lateness; compared per request and
+    as unions.
 
 Run in src/main/python:
 
@@ -171,9 +176,11 @@ def union_seconds(spans: pd.DataFrame) -> float:
 
 
 def blocking_spans(run: Path) -> pd.DataFrame | None:
-    """Spans blocking_recv of all ranks (columns rank, end_ns, duration_ns), None without routing parquet files.
+    """Spans blocking_recv of all ranks (columns rank, end_ns, duration_ns, request_id), None without routing parquet
+    files.
 
-    end_ns is the wall time in ns when the span closed: `timestamp`, an u128 in little-endian bytes."""
+    end_ns is the wall time in ns when the span closed: `timestamp`, an u128 in little-endian bytes. request_id is the
+    `request_uuid` (a little-endian u128) as 32 hex chars, the request_id of the request logs."""
     files = sorted((sim_dir(run) / "instrument").glob("routing_process_*.parquet"))
     frames = []
     for path in files:
@@ -181,13 +188,15 @@ def blocking_spans(run: Path) -> pd.DataFrame | None:
         if match is None:
             continue
         try:
-            data = pd.read_parquet(path, columns=["func_name", "timestamp", "duration_ns"])
+            data = pd.read_parquet(path, columns=["func_name", "timestamp", "duration_ns", "request_uuid"])
         except Exception as error:  # unreadable or truncated file of a failed run
             print(f"skipping {path}: {error}")
             continue
         data = data[data["func_name"] == "blocking_recv"]
         end_ns = data["timestamp"].map(lambda value: int.from_bytes(value, "little"))
-        frames.append(pd.DataFrame({"rank": int(match.group(1)), "end_ns": end_ns, "duration_ns": data["duration_ns"]}))
+        request_id = data["request_uuid"].map(lambda value: value[::-1].hex() if value is not None else None)
+        frames.append(pd.DataFrame({"rank": int(match.group(1)), "end_ns": end_ns, "duration_ns": data["duration_ns"],
+                                    "request_id": request_id}))
     return pd.concat(frames, ignore_index=True) if frames else None
 
 
@@ -286,6 +295,25 @@ def router_time_table(settings: dict[str, list[Path]]) -> str:
     return "All repetitions, status ok, times in ms.\n\n" + table(header, rows)
 
 
+def late_union(req: pd.DataFrame) -> float:
+    """Wall seconds covered by the intervals [wall_dep_ns, sent_ns] of the requests with lateness_ns > 0."""
+    late = req[req["lateness_ns"] > 0]
+    spans = pd.DataFrame({"end_ns": late["sent_ns"].astype("int64"),
+                          "duration_ns": late["lateness_ns"].round().astype("int64")})
+    return union_seconds(spans)
+
+
+def requests_with_lateness(run: Path) -> pd.DataFrame | None:
+    """All requests of the run (all routers) with lateness and slack_s = departure_time - now, None without the
+    request logs with *_ns."""
+    logs = router_requests(run)
+    if logs is None:
+        return None
+    req = pd.concat([with_lateness(log) for log in logs.values()], ignore_index=True)
+    req["slack_s"] = req["departure_time"] - req["now"]
+    return req
+
+
 def lateness_table(settings: dict[str, list[Path]]) -> str:
     rows = []
     for name, runs in settings.items():
@@ -296,9 +324,7 @@ def lateness_table(settings: dict[str, list[Path]]) -> str:
             req = pd.concat([with_lateness(log) for log in logs.values()], ignore_index=True)
             req = req[req["lateness_ns"].notna()]
             late = req[req["lateness_ns"] > 0]
-            spans = pd.DataFrame({"end_ns": late["sent_ns"].astype("int64"),
-                                  "duration_ns": late["lateness_ns"].round().astype("int64")})
-            union, loop = union_seconds(spans), loop_seconds(run)
+            union, loop = late_union(req), loop_seconds(run)
             rows.append([run.name, name, len(req), f"{len(late) / len(req):.1%}" if len(req) else "",
                          late["lateness_ns"].sum() / 1e9, late["lateness_ns"].quantile(0.95) / 1e6 if len(late) else np.nan,
                          late["lateness_ns"].max() / 1e6 if len(late) else np.nan, union, loop,
@@ -308,6 +334,55 @@ def lateness_table(settings: dict[str, list[Path]]) -> str:
     return ("Requests with an estimate of wall_at(departure_time). The union mixes the clocks of the router nodes "
             "(NTP).\n\n" + table(["run", "setting", "requests", "late", "sum late [s]", "p95 late [ms]", "max late [ms]",
                                   "union [s]", "loop [s]", "union / loop"], rows))
+
+
+def slack_table(settings: dict[str, list[Path]]) -> str:
+    rows = []
+    for name, runs in settings.items():
+        for run in runs:
+            req = requests_with_lateness(run)
+            if req is None:
+                continue
+            req = req[req["lateness_ns"].notna()]
+            zero = req["slack_s"] == 0
+            rows.append([run.name, name, loop_seconds(run), len(req), int(zero.sum()),
+                         f"{(req.loc[zero, 'lateness_ns'] > 0).mean():.1%}" if zero.any() else "",
+                         req.loc[zero, "routing_ms"].mean() if zero.any() else np.nan, late_union(req),
+                         late_union(req[zero]), late_union(req[~zero])])
+    if not rows:
+        return "No requests.csv.gz with the columns *_ns found; skipped."
+    return ("Slack = departure_time - now: how far ahead of the departure the request was sent. With slack 0 the agent "
+            "asks at the departure itself (e.g. it arrived after the planned end of its activity), so the horizon "
+            "cannot move the request earlier and any routing time is waiting. The unions use the clocks of the "
+            "routers.\n\n"
+            + table(["run", "setting", "loop [s]", "requests", "slack 0", "slack 0 late", "slack 0 routing mean [ms]",
+                     "late union [s]", "union slack 0 [s]", "union slack > 0 [s]"], rows))
+
+
+def estimate_check_table(settings: dict[str, list[Path]]) -> str:
+    rows = []
+    for name, runs in settings.items():
+        for run in runs:
+            spans, req = blocking_spans(run), requests_with_lateness(run)
+            if spans is None or req is None:
+                continue
+            joined = req.merge(spans, on="request_id")
+            block_ms, late_ms = joined["duration_ns"] / 1e6, joined["lateness_ns"] / 1e6
+            blocked, late = block_ms > 1, late_ms > 0
+            diff = (late_ms - block_ms)[blocked].dropna()
+            zero = joined["slack_s"] == 0
+            share = f"{(blocked & late).sum() / blocked.sum():.0%}" if blocked.any() else ""
+            rows.append([run.name, name, len(joined), int(blocked.sum()), share, int((~blocked & late).sum())]
+                        + [diff.quantile(q) if len(diff) else np.nan for q in (0.05, 0.5, 0.95)]
+                        + [union_seconds(joined), late_union(req), union_seconds(joined[zero]),
+                           union_seconds(joined[~zero])])
+    if not rows:
+        return "No run with output/instrument/routing_process_*.parquet and requests.csv.gz with *_ns found; skipped."
+    return ("Per request (joined on request_id): the measured blocking (span blocking_recv) against the estimated "
+            "lateness. Blocked = more than 1 ms; the union of the estimate is over all requests.\n\n"
+            + table(["run", "setting", "joined", "blocked (> 1 ms)", "blocked and late (> 0)",
+                     "not blocked, late (> 0)", "late - block p5 [ms]", "p50", "p95", "union blocking [s]",
+                     "union estimate [s]", "union blocking slack 0 [s]", "slack > 0 [s]"], rows))
 
 
 def delta_pieces(run: Path) -> pd.DataFrame | None:
@@ -385,6 +460,8 @@ def investigate(experiment: Path) -> Path:
            "\n## Blocking in the agents (blocking_recv)\n", blocking_table(settings),
            "\n## Router time per request\n", router_time_table(settings),
            "\n## Lateness of the answers\n", lateness_table(settings),
+           "\n## Lateness by slack\n", slack_table(settings),
+           "\n## Check of the lateness estimate (TRACE)\n", estimate_check_table(settings),
            "\n## Timetable deltas\n", deltas_table(settings),
            "\n## Router threads\n", threads_table(settings)]
     path = experiment / "investigation.md"
