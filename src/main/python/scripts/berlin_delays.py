@@ -47,6 +47,8 @@ RUNS = ["base", "base-pretrip", "delays", "delays-pretrip", "delays-invehicle", 
         "delays-pretrip-early"]
 PAIRS = [("delays", "base"), ("delays-pretrip", "base-pretrip"), ("delays-invehicle", "delays-pretrip"),
          ("base-pretrip-early", "base-pretrip"), ("delays-pretrip-early", "delays-pretrip")]
+# The preplanning horizon in s of all runs with requests (run.sh, experiments/mobsim-*.toml).
+HORIZON = 600
 EVENT_TYPES = ("TransitDriverStarts", "VehicleDepartsAtFacility")
 ATTRIBUTE = re.compile(r'(\w+)="([^"]*)"')
 # ids stay strings, also where they look like numbers
@@ -176,15 +178,16 @@ def read_events(run: Path) -> dict[str, pd.DataFrame] | None:
 
 # 1. per run
 
-def early_request_counts(requests: pd.DataFrame) -> tuple[int, int, int]:
+def early_request_counts(requests: pd.DataFrame, horizon: float = HORIZON) -> tuple[int, int, int]:
     """Counts (slack 0, re-asked, early) of the requests of a run for the early requests of matsim-rust
     (`--early-requests`):
 
     - slack 0: departure_time == now, the agent asks at its departure itself and waits for the answer,
-    - early: requests sent before the midpoint between departure_time and arrival of the previous request of the same
-      person, if that one ends where they start. A normal request goes out at the arrival at the earliest, an early one
-      at the departure of the trip before. Early requests after a trip without a request are not found, so this is a
-      lower bound,
+    - early: requests with slack departure_time - now > horizon (a normal request goes out at the wake-up, planned end
+      minus the horizon, or later), or sent before the midpoint between departure_time and arrival of the previous
+      request of the same person if that one ends where they start (a normal request goes out at the arrival at the
+      earliest, an early one at the departure of the trip before). Early requests after a trip without a request and
+      with slack <= horizon are not found, so this is a lower bound,
     - re-asked: early requests whose next request of the same person has the same from_link and to_link: the agent
       dropped the answer (it departed outside the tolerance) and asked again. Requests of the rerouting in the vehicle
       start at the transfer stop, so they do not pair with the request of their trip. Pairs of other requests with the
@@ -197,7 +200,8 @@ def early_request_counts(requests: pd.DataFrame) -> tuple[int, int, int]:
     nxt = req.groupby("person", sort=False)[["from_link", "to_link"]].shift(-1)
     slack0 = int((req["departure_time"] == req["now"]).sum())
     midpoint = (prev["departure_time"] + prev["arrival"]) / 2
-    early = (prev["to_link"] == req["from_link"]) & (req["now"] < midpoint)
+    early = ((req["departure_time"] - req["now"] > horizon)
+             | ((prev["to_link"] == req["from_link"]) & (req["now"] < midpoint)))
     re_asked = early & (req["from_link"] == nxt["from_link"]) & (req["to_link"] == nxt["to_link"])
     return slack0, int(re_asked.sum()), int(early.sum())
 

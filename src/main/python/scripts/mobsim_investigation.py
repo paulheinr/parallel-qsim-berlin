@@ -361,8 +361,8 @@ def slack_table(settings: dict[str, list[Path]]) -> str:
     return ("Slack = departure_time - now: how far ahead of the departure the request was sent. With slack 0 the agent "
             "asks at the departure itself (e.g. it arrived after the planned end of its activity), so the horizon "
             "cannot move the request earlier and any routing time is waiting. Early: requests of --early-requests "
-            "after a routed trip (a lower bound), re-asked: those of them that the agent dropped and asked again. The "
-            "unions use the clocks of the routers.\n\n"
+            "(slack > horizon or after a routed trip, a lower bound), re-asked: those of them that the agent dropped "
+            "and asked again. The unions use the clocks of the routers.\n\n"
             + table(["run", "setting", "loop [s]", "requests", "slack 0", "slack 0 late", "slack 0 routing mean [ms]",
                      "early", "re-asked", "late union [s]", "union slack 0 [s]", "union slack > 0 [s]"], rows))
 
