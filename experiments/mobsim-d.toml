@@ -1,0 +1,55 @@
+# Mobsim investigation, part D: early requests for the trip after a late arrival (matsim-rust#368).
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml \
+#       submit experiments/mobsim-d.toml --dry-run
+#
+# The binary has to be built from matsim-rust's branch ph/early-requests (src/main/rust/Cargo.toml) before.
+
+comment = """
+Part D of the mobsim investigation: early requests. In mobsim-c, 4.3 % of the requests (2,570 per run) had slack 0
+(departure_time == now): the agent arrives after the planned end of its next activity, leaves at once and waits for
+the answer, which with global sync stops all partitions (an estimated 10-13 s of the 20-32 s loop). With
+--early-requests <tolerance>, an agent that leaves an activity predicts its arrival A at the next one and the departure
+D = max(end, A) from there; if D - horizon < A, it asks for the trip after the next activity right away, with departure
+time D, and takes the answer if it actually departs at D' with D <= D' <= D + tolerance, otherwise it asks again.
+Binary: matsim-rust 21f3da26 (branch ph/early-requests, #368, not merged yet; it also makes teleportation take the
+travel time of the route first, as MATSim does), so the variants without --early-requests are controls with the same
+binary. Otherwise as mobsim-c (rust with eight external pt routers, Berlin v7.1, 1pct, 128 partitions on
+metis-minconn-const, scoring on, events off, one iteration, pt config with global sync, router jar 9f5bec7 with
+--request-log --timetable-log). Variants: pretrip-e5, pretrip-g0-e5, pretrip-g120-e5, pretrip-g600-e5 (horizon 600,
+--interval 60 and information delay g as in mobsim-c, tolerance 5 s), pretrip-g120-e60 (tolerance 60 s), the control
+pretrip-g120, and with the stop delays D01 (probability 0.446, mean 180 s, seed 1) delays-pretrip-g120-e5 and its
+control delays-pretrip-g120. Two repetitions.
+Evaluation: src/main/python/scripts/mobsim_investigation.py (sections "Lateness by slack" and "Trips against the
+control").
+"""
+
+iterations = 1
+
+[time_limit]
+"1" = "00:20:00"
+
+[run_env]
+ROUTER_ARGS = "--request-log --timetable-log"
+
+[variants]
+pretrip-e5 = ["--horizon", "600", "--early-requests", "5"]
+pretrip-g0-e5 = ["--horizon", "600", "--interval", "60", "--information-delay", "0", "--early-requests", "5"]
+pretrip-g120-e5 = ["--horizon", "600", "--interval", "60", "--information-delay", "120", "--early-requests", "5"]
+pretrip-g600-e5 = ["--horizon", "600", "--interval", "60", "--information-delay", "600", "--early-requests", "5"]
+pretrip-g120-e60 = ["--horizon", "600", "--interval", "60", "--information-delay", "120", "--early-requests", "60"]
+pretrip-g120 = ["--horizon", "600", "--interval", "60", "--information-delay", "120"]
+delays-pretrip-g120-e5 = ["--horizon", "600", "--interval", "60", "--information-delay", "120",
+    "--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1", "--early-requests", "5"]
+delays-pretrip-g120 = ["--horizon", "600", "--interval", "60", "--information-delay", "120",
+    "--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+repetitions = 2
+variant = ["pretrip-e5", "pretrip-g0-e5", "pretrip-g120-e5", "pretrip-g600-e5", "pretrip-g120-e60", "pretrip-g120",
+    "delays-pretrip-g120-e5", "delays-pretrip-g120"]
