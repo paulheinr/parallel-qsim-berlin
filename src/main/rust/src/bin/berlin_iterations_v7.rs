@@ -4,7 +4,7 @@ use matsim_rust::external_services::routing::timetable_adapter::{
     TimetableRoutingAdapterFactory, send_timetable_fn,
 };
 use matsim_rust::external_services::{AdapterHandleBuilder, AsyncExecutor, ExternalServiceType};
-use matsim_rust::simulation::agents::agent_logic::InVehicleRerouting;
+use matsim_rust::simulation::agents::agent_logic::{EarlyRequests, InVehicleRerouting};
 use matsim_rust::simulation::config::{
     CommandLineArgs, CompressionType, Config, OverwriteFiles, StrategySetting,
 };
@@ -60,6 +60,12 @@ struct Args {
     /// transfer, with the information delay of --information-delay. Only with --interval.
     #[arg(long, requires = "interval")]
     in_vehicle_rerouting: bool,
+    /// Agents who will arrive at their next activity only after its wake-up (planned end minus the horizon) ask for
+    /// the trip after it already when they leave the activity before. They take the answer if they actually depart
+    /// at most this many seconds after the predicted departure, otherwise they ask again (`EarlyRequests` of
+    /// matsim-rust). Needs --horizon.
+    #[arg(long, requires = "horizon")]
+    early_requests: Option<u64>,
     /// Probability that a departure of the schedule is delayed at one stop (see --stop-delay-mean). The delays are
     /// carried out only with --interval; needs --stop-delay-mean and --stop-delay-seed.
     #[arg(long, requires_all = ["stop_delay_mean", "stop_delay_seed", "interval"])]
@@ -149,7 +155,10 @@ fn main() {
                 information_delay: Duration::from_secs(delay),
                 in_vehicle_rerouting: args.in_vehicle_rerouting,
             });
-        let (c, s) = with_external_routers(controller, args.router_ip, config, timing);
+        let early_requests = args.early_requests.map(|tolerance| EarlyRequests {
+            tolerance: Duration::from_secs(tolerance),
+        });
+        let (c, s) = with_external_routers(controller, args.router_ip, config, timing, early_requests);
         controller = c;
         snapshots = s;
     }
@@ -176,13 +185,15 @@ struct TimetableTiming {
 /// Connects the controller to the external pt routers at `addresses`, as matsim-rust's `local_qsim_routing` does: one
 /// routing adapter thread with its own async runtime, which the mobsim threads send their requests to. With `timing`,
 /// as `local_qsim_timetable_routing` does: the adapter and the snapshots of the timetable share the interval, the
-/// drivers carry out stop delays, and passengers may reroute in their vehicle. Returns the snapshot thread, which the
-/// caller joins after the run.
+/// drivers carry out stop delays, and passengers may reroute in their vehicle. With `early_requests`, agents ask early
+/// for the trip after a late arrival, with or without `timing`. Returns the snapshot thread, which the caller joins
+/// after the run.
 fn with_external_routers(
     controller: ControllerBuilder,
     addresses: Vec<String>,
     config: Arc<Config>,
     timing: Option<TimetableTiming>,
+    early_requests: Option<EarlyRequests>,
 ) -> (ControllerBuilder, Option<SnapshotThread>) {
     info!("Routing pt trips with the external routers at {addresses:?}.");
     // the partitions plus the thread of the routing adapter
@@ -198,8 +209,11 @@ fn with_external_routers(
             );
             let (handle, send, shutdown) = executor.spawn_thread("router", factory);
             services.insert(ExternalServiceType::Routing("pt".into()), send.into());
-            let controller =
-                controller.agent_sources(vec![Arc::new(PreplanningHorizonAgentSource::default())]);
+            let agent_source = PreplanningHorizonAgentSource {
+                in_vehicle_rerouting: None,
+                early_requests,
+            };
+            let controller = controller.agent_sources(vec![Arc::new(agent_source)]);
             (handle, shutdown, controller, None)
         }
         Some(timing) => {
@@ -221,6 +235,7 @@ fn with_external_routers(
                 in_vehicle_rerouting: timing.in_vehicle_rerouting.then_some(InVehicleRerouting {
                     information_delay: timing.information_delay,
                 }),
+                early_requests,
             };
             let controller = controller
                 .agent_sources(vec![Arc::new(agent_source)])

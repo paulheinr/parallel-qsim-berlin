@@ -5,7 +5,8 @@ edition = "2024"
 
 [dependencies]
 #matsim-rust = { path = "../../../../parallel_qsim_rust/matsim_rust", package = "matsim-rust" }
-matsim-rust = { git = "https://github.com/matsim-vsp/matsim-rust" }
+# The branch of matsim-vsp/matsim-rust#368 (early requests), until it is merged; then main again.
+matsim-rust = { git = "https://github.com/matsim-vsp/matsim-rust", branch = "ph/early-requests" }
 csv = "1.4.0"
 clap = { version = "4.5.54", features = ["derive"] }
 tracing = "0.1.44"
