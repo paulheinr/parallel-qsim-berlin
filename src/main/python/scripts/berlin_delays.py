@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Summary of the runs of integration/berlin-delays/run.sh (Berlin v7.1 1pct, iteration 0, pt delays, rerouting).
 
-Reads, for each run (base, base-pretrip, delays, delays-pretrip, delays-invehicle; missing runs and missing files
-are skipped), in one of two layouts:
+Reads, for each run (base, base-pretrip, delays, delays-pretrip, delays-invehicle, and base-pretrip-early and
+delays-pretrip-early with --early-requests 5; missing runs and missing files are skipped), in one of two layouts:
 
 - local, <root>/<RUN>/ with the simulation in sim/ and one request log router/requests.csv.gz,
 - cluster experiment, <dir>/runs/<run_id>/ with the simulation in output/ and one request log per router,
@@ -18,9 +18,10 @@ The files of a run:
 
 Writes <root>/summary.md (or <dir>/summary.md):
 
-1. per run: pt trips, travel time, wall time of the simulation loop, routing requests and their durations; requests
-   per hour,
-2. pairs of runs (delays vs base, delays-pretrip vs base-pretrip, delays-invehicle vs delays-pretrip) per trip,
+1. per run: pt trips, travel time, wall time of the simulation loop, routing requests, those with slack 0, re-asked
+   and early ones (see early_request_counts) and their durations; requests per hour,
+2. pairs of runs (delays vs base, delays-pretrip vs base-pretrip, delays-invehicle vs delays-pretrip, and each early
+   run vs the run without early requests) per trip,
 3. the limit of the forecast in delays-invehicle: requests from a vehicle whose planned connection had a departure that
    was overdue in the snapshot (scheduled before its bound b) but actually still reachable (actual >= b and > A).
 
@@ -42,8 +43,10 @@ import numpy as np
 import pandas as pd
 import zstandard
 
-RUNS = ["base", "base-pretrip", "delays", "delays-pretrip", "delays-invehicle"]
-PAIRS = [("delays", "base"), ("delays-pretrip", "base-pretrip"), ("delays-invehicle", "delays-pretrip")]
+RUNS = ["base", "base-pretrip", "delays", "delays-pretrip", "delays-invehicle", "base-pretrip-early",
+        "delays-pretrip-early"]
+PAIRS = [("delays", "base"), ("delays-pretrip", "base-pretrip"), ("delays-invehicle", "delays-pretrip"),
+         ("base-pretrip-early", "base-pretrip"), ("delays-pretrip-early", "delays-pretrip")]
 EVENT_TYPES = ("TransitDriverStarts", "VehicleDepartsAtFacility")
 ATTRIBUTE = re.compile(r'(\w+)="([^"]*)"')
 # ids stay strings, also where they look like numbers
@@ -173,6 +176,32 @@ def read_events(run: Path) -> dict[str, pd.DataFrame] | None:
 
 # 1. per run
 
+def early_request_counts(requests: pd.DataFrame) -> tuple[int, int, int]:
+    """Counts (slack 0, re-asked, early) of the requests of a run for the early requests of matsim-rust
+    (`--early-requests`):
+
+    - slack 0: departure_time == now, the agent asks at its departure itself and waits for the answer,
+    - early: requests sent before the midpoint between departure_time and arrival of the previous request of the same
+      person, if that one ends where they start. A normal request goes out at the arrival at the earliest, an early one
+      at the departure of the trip before. Early requests after a trip without a request are not found, so this is a
+      lower bound,
+    - re-asked: early requests whose next request of the same person has the same from_link and to_link: the agent
+      dropped the answer (it departed outside the tolerance) and asked again. Requests of the rerouting in the vehicle
+      start at the transfer stop, so they do not pair with the request of their trip. Pairs of other requests with the
+      same links (trips with from == to, the same trip twice with another mode in between) are not counted.
+
+    The requests of a person are ordered by `now`, then by `arrival_ns` if the log has it."""
+    order = ["person", "now"] + (["arrival_ns"] if "arrival_ns" in requests.columns else [])
+    req = requests.sort_values(order, kind="stable")
+    prev = req.groupby("person", sort=False)[["from_link", "to_link", "departure_time", "arrival"]].shift()
+    nxt = req.groupby("person", sort=False)[["from_link", "to_link"]].shift(-1)
+    slack0 = int((req["departure_time"] == req["now"]).sum())
+    midpoint = (prev["departure_time"] + prev["arrival"]) / 2
+    early = (prev["to_link"] == req["from_link"]) & (req["now"] < midpoint)
+    re_asked = early & (req["from_link"] == nxt["from_link"]) & (req["to_link"] == nxt["to_link"])
+    return slack0, int(re_asked.sum()), int(early.sum())
+
+
 def run_table(runs: dict[str, Path], trips: dict, requests: dict) -> str:
     rows = []
     for name, run in runs.items():
@@ -181,14 +210,15 @@ def run_table(runs: dict[str, Path], trips: dict, requests: dict) -> str:
         row = [name, len(pt) if pt is not None else "", pt.mean() if pt is not None else "",
                pt.median() if pt is not None else "", loop_seconds(run)]
         if req is None or req.empty:
-            row += [0 if req is not None else ""] + [""] * 13
+            row += [0 if req is not None else ""] + [""] * 16
         else:
-            row += [len(req), (req["status"] != "ok").sum()]
+            row += [len(req), (req["status"] != "ok").sum(), *early_request_counts(req)]
             for column in ("routing_ms", "wait_ms", "total_ms"):
                 x = req[column]
                 row += [x.mean(), x.median(), x.quantile(0.95), x.max()]
         rows.append(row)
-    header = ["run", "pt trips", "mean pt trav [s]", "median pt trav [s]", "sim loop [s]", "requests", "failed"]
+    header = ["run", "pt trips", "mean pt trav [s]", "median pt trav [s]", "sim loop [s]", "requests", "failed",
+              "slack 0", "re-asked", "early"]
     header += [f"{c} {s}" for c in ("routing", "wait", "total") for s in ("mean", "p50", "p95", "max")]
     text = table(header, rows)
     hours = {n: (r["now"] // 3600).astype(int).value_counts() for n, r in requests.items() if r is not None}

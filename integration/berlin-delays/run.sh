@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # The five runs of integration/berlin-delays, one after the other, then the comparison. Run from the repository root:
 #
-#   integration/berlin-delays/run.sh [RUN ...]      (default: all five)
+#   integration/berlin-delays/run.sh [RUN ...]      (default: the five runs of ALL)
 #
-# Runs: base, base-pretrip, delays, delays-pretrip, delays-invehicle (see README.md). They are sequential, because
+# Runs: base, base-pretrip, delays, delays-pretrip, delays-invehicle (see README.md), and on request
+# base-pretrip-early and delays-pretrip-early: base-pretrip and delays-pretrip with --early-requests 5 (agents ask early
+# for the trip after a late arrival). They are sequential, because
 # the router listens on port 50051, and take a few minutes each. A run whose output directory exists is refused;
 # nothing is deleted. process-compose shows its TUI, so run this in a terminal to follow the progress; without one, set
 # PC_DISABLE_TUI=true. The console output of each run is in output/integration/berlin-delays/<RUN>.log.
@@ -17,6 +19,7 @@ DELAYS="--stop-delay-probability 0.446 --stop-delay-mean 180 --stop-delay-seed 1
 
 OUT=output/integration/berlin-delays
 ALL=(base base-pretrip delays delays-pretrip delays-invehicle)
+EXTRA=(base-pretrip-early delays-pretrip-early)
 
 run_settings() { # sets HORIZON and SIM_ARGS for the run $1
   HORIZON=""
@@ -27,7 +30,9 @@ run_settings() { # sets HORIZON and SIM_ARGS for the run $1
     delays) SIM_ARGS="$DELAYS" ;;
     delays-pretrip) HORIZON=600; SIM_ARGS="$DELAYS" ;;
     delays-invehicle) HORIZON=600; SIM_ARGS="$DELAYS --in-vehicle-rerouting" ;;
-    *) echo "Unknown run '$1'. Usage: $0 [${ALL[*]}]" >&2; exit 2 ;;
+    base-pretrip-early) HORIZON=600; SIM_ARGS="--early-requests 5" ;;
+    delays-pretrip-early) HORIZON=600; SIM_ARGS="$DELAYS --early-requests 5" ;;
+    *) echo "Unknown run '$1'. Usage: $0 [${ALL[*]} ${EXTRA[*]}]" >&2; exit 2 ;;
   esac
 }
 
