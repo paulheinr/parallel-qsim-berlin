@@ -29,10 +29,15 @@ Runs are grouped by setting, the run id without the trailing `_r<n>`. Tables (mi
 8. router threads, per run from the request logs: requests that waited more than 1 ms in the queue of the routing
    threads before they were handled (start - arrival), and the most requests routed at the same time on one router,
 9. lateness by slack = departure_time - now: the union of the late intervals of all requests, of those with slack 0
-   (sent at the departure itself, the horizon cannot move them earlier) and of those with slack > 0,
+   (sent at the departure itself, the horizon cannot move them earlier) and of those with slack > 0, and the early
+   requests of --early-requests (a lower bound) and how many of them were dropped and asked again (re-asked; see
+   berlin_delays.early_request_counts),
 10. check of the lateness estimate in TRACE runs: the spans blocking_recv carry the request_uuid (the request_id of
     the request log), so each request has its measured blocking and its estimated lateness; compared per request and
-    as unions.
+    as unions,
+11. trips against the control: a setting whose variant ends in -e<n> (with --early-requests n) against the same
+    variant without the suffix, first repetitions: difference of the travel time of the trips that are pt in either
+    (output/output_trips.csv.zst).
 
 Run in src/main/python:
 
@@ -49,7 +54,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from berlin_delays import REQUEST_IDS, fmt, load_requests, loop_seconds as loop_seconds_csv, request_logs, sim_dir, table
+from berlin_delays import (REQUEST_IDS, early_request_counts, fmt, load_requests, load_trips,
+                           loop_seconds as loop_seconds_csv, request_logs, sim_dir, table)
 
 SIM_SECONDS = 129600  # 36 h
 STEPS_PER_HOUR = 3600
@@ -343,20 +349,22 @@ def slack_table(settings: dict[str, list[Path]]) -> str:
             req = requests_with_lateness(run)
             if req is None:
                 continue
+            _, re_asked, early = early_request_counts(req)
             req = req[req["lateness_ns"].notna()]
             zero = req["slack_s"] == 0
             rows.append([run.name, name, loop_seconds(run), len(req), int(zero.sum()),
                          f"{(req.loc[zero, 'lateness_ns'] > 0).mean():.1%}" if zero.any() else "",
-                         req.loc[zero, "routing_ms"].mean() if zero.any() else np.nan, late_union(req),
-                         late_union(req[zero]), late_union(req[~zero])])
+                         req.loc[zero, "routing_ms"].mean() if zero.any() else np.nan, early, re_asked,
+                         late_union(req), late_union(req[zero]), late_union(req[~zero])])
     if not rows:
         return "No requests.csv.gz with the columns *_ns found; skipped."
     return ("Slack = departure_time - now: how far ahead of the departure the request was sent. With slack 0 the agent "
             "asks at the departure itself (e.g. it arrived after the planned end of its activity), so the horizon "
-            "cannot move the request earlier and any routing time is waiting. The unions use the clocks of the "
-            "routers.\n\n"
+            "cannot move the request earlier and any routing time is waiting. Early: requests of --early-requests "
+            "after a routed trip (a lower bound), re-asked: those of them that the agent dropped and asked again. The "
+            "unions use the clocks of the routers.\n\n"
             + table(["run", "setting", "loop [s]", "requests", "slack 0", "slack 0 late", "slack 0 routing mean [ms]",
-                     "late union [s]", "union slack 0 [s]", "union slack > 0 [s]"], rows))
+                     "early", "re-asked", "late union [s]", "union slack 0 [s]", "union slack > 0 [s]"], rows))
 
 
 def estimate_check_table(settings: dict[str, list[Path]]) -> str:
@@ -450,6 +458,36 @@ def threads_table(settings: dict[str, list[Path]]) -> str:
             + table(["run", "setting", "requests", "queue > 1 ms", "max queue [ms]", "max concurrent"], rows))
 
 
+def control_of(setting: str) -> str | None:
+    """The setting without early requests that `setting` is compared with: its variant without the suffix -e<n>."""
+    match = re.search(r"-e\d+$", setting)
+    return setting[:match.start()] if match else None
+
+
+def trips_table(settings: dict[str, list[Path]]) -> str:
+    rows = []
+    for name, runs in settings.items():
+        control = control_of(name)
+        if control is None or control not in settings:
+            continue
+        a, b = load_trips(runs[0]), load_trips(settings[control][0])
+        if a is None or b is None:
+            rows.append([name, control, "missing"] + [""] * 7)
+            continue
+        m = a.merge(b, on="trip_id", suffixes=("_a", "_b"))
+        m = m[(m["main_mode_a"] == "pt") | (m["main_mode_b"] == "pt")]
+        diff = m["trav_a"] - m["trav_b"]
+        rows.append([name, control, len(m), f"{(diff != 0).mean():.1%}", diff.mean(),
+                     *(diff.quantile(q) for q in (0.05, 0.5, 0.95)), int((m["main_mode_a"] != m["main_mode_b"]).sum()),
+                     diff.sum() / 3600])
+    if not rows:
+        return "No setting with early requests (variant ending in -e<n>) together with its control; skipped."
+    return ("Difference a - b of the travel time of the trips that are pt in a or b, a with early requests and b the "
+            "same variant without them, first repetitions.\n\n"
+            + table(["setting a", "control b", "pt trips", "different trav time", "mean diff [s]", "p5", "p50", "p95",
+                     "different main mode", "sum diff [h]"], rows))
+
+
 def investigate(experiment: Path) -> Path:
     settings = settings_of(experiment)
     out = [f"# Mobsim investigation\n\nexperiment: `{experiment}`  \nsettings: {len(settings)}, runs: "
@@ -463,7 +501,8 @@ def investigate(experiment: Path) -> Path:
            "\n## Lateness by slack\n", slack_table(settings),
            "\n## Check of the lateness estimate (TRACE)\n", estimate_check_table(settings),
            "\n## Timetable deltas\n", deltas_table(settings),
-           "\n## Router threads\n", threads_table(settings)]
+           "\n## Router threads\n", threads_table(settings),
+           "\n## Trips against the control\n", trips_table(settings)]
     path = experiment / "investigation.md"
     path.write_text("\n".join(out) + "\n")
     return path
