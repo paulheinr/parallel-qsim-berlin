@@ -1185,6 +1185,66 @@ umgesetzt. Die übrigen Punkte oben bleiben vertagt.
 - Stand 2026-12-02: M4a bis M4c und die Option `--in-vehicle-rerouting` von `local_qsim_timetable_routing` sind
   mit matsim-vsp/matsim-rust#367 gemergt (c7a5f223), auf dem gemergten Teil B (#365).
 
+#### Frühe Anfragen nach verspäteter Ankunft (2026-12-07)
+
+Anlass: In mobsim-c (Berlin 1pct, 128 Partitionen, acht Router) haben 4,3 % der Anfragen Slack 0
+(`now == departure_time`). Der Agent kommt nach dem geplanten Ende seiner nächsten Aktivität an und fährt sofort
+weiter, meist nach einer pt-Fahrt. Der Vorlauf h kann diese Anfragen nicht früher schicken. Mit globaler
+Synchronisation hält jede von ihnen alle Partitionen an, zusammen etwa 10–13 s der Schleife.
+
+Entschieden mit dem Nutzer, umgesetzt in matsim-vsp/matsim-rust#368 (Branch `ph/early-requests`, offen), als
+Opt-in `EarlyRequests { tolerance }` von `PreplanningHorizonAgentSource`:
+
+- Beim Ende der Hauptaktivität a1 sagt der Agent die Ankunft A an a2 und die Abfahrt D = max(Ende(a2), A) voraus,
+  beides mit `TimeInterpretation`, also wie die Ausführung (Reisezeit der Route vor der des Legs, Endzeit vor
+  Dauer).
+- Ist D − h < A, käme der normale Weckruf zu spät. Dann fragt der Agent sofort nach der Fahrt t2 mit
+  `departure_time = D`.
+- An a2 übernimmt er die Antwort, wenn er bei D' mit D ≤ D' ≤ D + tolerance abfährt, sonst verwirft er sie und
+  fragt neu. Die Grenze ist einseitig, weil die Antwort auf die Version zu D − g wartet. So bleibt der Snapshot
+  ⌊(D − g)/Δ⌋ ≤ ⌊(D' − g)/Δ⌋, und ein Deadlock ist ausgeschlossen.
+- Im selben PR nimmt die Teleportation zuerst die Reisezeit der Route, wie MATSim (Entscheidung des Nutzers nach dem
+  Vergleich mit Java). Berlin ändert sich dadurch nicht.
+
+Lokal (8 Partitionen, ein Router, g = 120 s, tolerance 5 s, `integration/berlin-delays`):
+
+| Lauf | Schleife [s] | Slack 0 | früh | neu gefragt |
+| --- | --- | --- | --- | --- |
+| base-pretrip | 59,9 | 2.570 | 0 | 0 |
+| base-pretrip-early | 53,5 | 452 | 5.406 | 815 |
+| delays-pretrip | 59,2 | 2.583 | 0 | 0 |
+| delays-pretrip-early | 52,8 | 560 | 5.410 | 1.001 |
+
+423 der 452 übrigen Anfragen mit Slack 0 sind Neuanfragen nach einer verworfenen Antwort: Der Agent kam mehr als 5 s
+nach D an. Die Fahrten unterscheiden sich bei 17 bzw. 20 von 183.000 (zusammen +2,2 h bzw. +2,7 h).
+
+Auf Lise (`mobsim-d`, 128 Partitionen, acht Router, Median von zwei Wiederholungen; Details in
+`scripts/cluster/CLAUDE.md`):
+
+| Lauf | Schleife [s] | Slack 0 | neu gefragt |
+| --- | --- | --- | --- |
+| pretrip-g120 (Kontrolle) | 33,1 | 2.570 | 0 |
+| pretrip-g120-e5 | 26,8 | 452 | 815 |
+| pretrip-g120-e60 | 24,2 | 138 | 193 |
+| delays-pretrip-g120 (Kontrolle) | 33,7 | 2.583 | 0 |
+| delays-pretrip-g120-e5 | 28,0 | 560 | 1.001 |
+| pretrip-e5 (ohne Versionen; mobsim-c 20,2) | 14,8 | 1.163 | 2.401 |
+| pretrip-g600-e5 (mobsim-c 25,5) | 16,2 | 452 | 815 |
+| pretrip-g0-e5 (mobsim-c 68,2) | 59,4 | 452 | 815 |
+
+- Bei g = 120 sinkt die Schleife um 19 % (tolerance 5 s) bzw. 27 % (60 s). Gegenüber der synchronen Kopplung
+  ist das Faktor 11,3 statt 9,6, ohne Versionen 17,4 (HEART-Paper 19,5).
+- Die Anfragen mit Slack 0 kosteten in der Kontrolle 13,5 s (Vereinigung der geschätzten Verspätungen), mit
+  tolerance 5 s noch 3,7 s, fast alles Neuanfragen nach verworfenen Antworten. Die frühen Anfragen selbst kommen
+  nur zu 1,6 % zu spät.
+- Dafür kommen die normalen Anfragen bei g = 120 öfter zu spät (2,0 % statt 1,1 %, 7,3 s statt 4,0 s): Die
+  schnellere Schleife lässt weniger Wandzeit zwischen der Version zu D − g und der Abfahrt. Bei g = 600 und ohne
+  Versionen sind es 0,1 %.
+- Ohne Versionen werden mehr Antworten verworfen (2.401 von 5.448), weil die geroutete Ankunft dort oft später
+  liegt als die tatsächliche und D' < D immer verworfen wird.
+- Fahrten gegenüber der Kontrolle: tolerance 5 s ändert 0,0 % der pt-Fahrten (+2,2 h), 60 s 0,1 % (+14,3 h, im Mittel
+  +1,3 s je pt-Fahrt).
+
 ### D06: Deterministische Antwortübernahme und Fehlerverhalten
 
 Auf ausdrücklichen Nutzerwunsch am 2026-11-13 vertagt. Die folgenden Vorschläge
@@ -1341,6 +1401,7 @@ Wichtige fachliche Testfälle:
 | 2026-12-02 | #365 (Teil B) gemergt, M4 als #367 geöffnet. Der Nutzer will vorerst nichts weiter mergen; die offenen fachlichen Punkte (Grenze der Prognose bei überfälligen Abfahrten, #366, weitere Auslöser, M5, Berlin auf Lise) bleiben zurückgestellt. Besprochen und ebenfalls zurückgestellt: ein erster lokaler Berlin-Fall, v7.1 1pct, Iteration 0, mit `berlin_iterations_v7` um Snapshots, Verspätungen und Neurouting im Fahrzeug erweitert (matsim-rust vom Branch), S-Bahn-Verspätungen nach D01 (p = 44,6 % je Fahrt, Exp(3 min) an einem zufälligen Halt, fester Seed) und vier Läufe: ohne Verspätung, mit Verspätung ohne Reaktion, mit Anfragen vor Reisebeginn, zusätzlich mit Neurouting im Fahrzeug. | #365 gemergt, #367 offen |
 | 2026-12-02 | #367 (M4) gemergt. parallel-qsim-berlin nutzt matsim-rust `main` (`c7a5f223`; `Cargo.lock`, matsim-schemas 0.4.0): `berlin_iterations_v7` mit `PreplanningHorizonAgentSource::default()`, `pt-tutorial-dummy` vergleicht `sim/output_events`, die pt-delays-Szenarien verweisen nicht mehr auf Branches. Alle drei Szenarien gleich, Berlin 1pct mit dem alten Adapter Exit 0 (Mobsim etwa 44 s). Die Erweiterung von `berlin_iterations_v7` um Snapshots und Verspätungen bleibt für den zurückgestellten Berlin-Fall. | #367 gemergt, 8891788 |
 | 2026-12-02 | Grenze der Prognose bei überfälligen Ereignissen besprochen (D02, „Überfällige Ereignisse“). Der Nutzer stellt #366 zurück und entscheidet: erst messen, die Prognose bleibt vorerst unverändert; der Berlin-Fall soll die Häufigkeit zählen. Weg 2 (erwartete Restverspätung) gegebenenfalls zusammen mit M5. | D02 ergänzt |
+| 2026-12-07 | Anfragen mit Slack 0 (Ankunft nach dem geplanten Aktivitätsende, 4,3 % in mobsim-c) bremsen die Schleife mit globaler Synchronisation um 10–13 s. Der Nutzer wählt frühe Anfragen: beim Ende der Aktivität davor, mit vorhergesagter Abfahrt D aus `TimeInterpretation`, übernommen bei D ≤ D' ≤ D + tolerance (D05, „Frühe Anfragen“). Im selben PR nimmt die Teleportation wie MATSim zuerst die Reisezeit der Route. Die Berlin-Läufe will der Nutzer vor dem Merge, daher hängt parallel-qsim-berlin bis dahin am Branch. | matsim-vsp/matsim-rust#368 offen; cde5b4b; mobsim-d: Schleife bei g = 120 −19 % (5 s) bzw. −27 % (60 s) |
 
 ## Quellen im Projekt und Referenzen
 

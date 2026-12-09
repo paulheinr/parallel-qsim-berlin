@@ -34,6 +34,9 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
   there: `branch = "main-mode-neighbors"` with c646f29c (scaling-v6, 2026-10-21), before that main at e20838e. To
   build a newer matsim-rust from main on the cluster: `cargo update -p matsim-rust && cargo build --release` in
   `src/main/rust` (ask first, see Rules). Cargo is in `~/.cargo/env`; the build takes about half a minute.
+  Since 2026-12-07 (on `ph/timetable-updates`, cde5b4b), the dependency is the branch `ph/early-requests` of
+  matsim-vsp/matsim-rust#368 (open; `Cargo.lock` pins 21f3da26), because the user wanted the runs with early requests
+  before the merge. After the merge: remove `branch`, `cargo update -p matsim-rust`, rebuild locally and on the cluster.
 - matsim-berlin on the cluster (`~/scratch/iterations-rust/matsim-berlin`): branch `ph/v7.1.1-dsim` at bd866a13 since
   2026-11-10, jar `matsim-berlin-7.1-SNAPSHOT-v7.1.1-3-gbd866a1.jar` (MATSim 2027.0-PR5260, `--scoring-config`,
   `TripsAndLegsCsvWriter`), built by the user with `./mvnw clean package -DskipTests`. The older jar of ff27314
@@ -544,6 +547,43 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
       them (ideas: ask earlier when the agent will be late, or a minimum slack before the departure). Tables: sections
       "Lateness by slack" and "Check of the lateness estimate (TRACE)" of `mobsim_investigation.py`.
     - Open: sim hour 0 takes 1.7-1.9 s with versions instead of 0.4 s; the first request (t = 0) blocks 1.5 s.
+  - Part D, early requests (matsim-vsp/matsim-rust#368, branch `ph/early-requests`, 2026-12-07, the user asked for it
+    and wanted the runs before the merge): an agent whose predicted arrival at the next main activity is after its
+    wake-up (planned end minus the horizon) asks for the trip after it already when it leaves the activity before,
+    with the predicted departure D; at the activity it takes the answer if it departs at most `tolerance` after D,
+    otherwise it asks again. Option `--early-requests <tolerance_s>` of `berlin_iterations_v7` (needs `--horizon`).
+    The same PR makes teleportation take the travel time of the route first, as MATSim does; Berlin does not change
+    (the five local berlin-delays runs give the same trips as with c7a5f223).
+  - Local check (`integration/berlin-delays/run.sh base-pretrip-early delays-pretrip-early`, 8 partitions, 1 router,
+    g = 120, tolerance 5 s; old runs moved to the gitignored `output/integration/berlin-delays/c7a5f223/`): slack-0
+    requests 2,570 -> 452 (423 of them asked again after a dropped answer), 5,406 early requests of which 815 asked
+    again, loop 59.9 -> 53.5 s; with delays 2,583 -> 560, 1,001 asked again, 59.2 -> 52.8 s. Trips: 17 and 20 of 183k
+    differ (+2.2 h, +2.7 h).
+  - `mobsim-d` (settings `cluster-delays.toml`, binary `ac70ea01ce54` of matsim-rust 21f3da26 built on 2026-12-08,
+    cluster repo at 8ef719a, router jar 9f5bec7): pretrip-e5, pretrip-g0/-g120/-g600-e5, pretrip-g120-e60, the control
+    pretrip-g120 (the new binary without the option), delays-pretrip-g120-e5 and its control delays-pretrip-g120, two
+    repetitions, 20 min limit. 16 jobs (9 nodes each), 9747368-9747398 (even numbers), submitted on 2026-12-08, output
+    in `output/experiments/submit-mobsim-d.log`. Evaluation: `mobsim_investigation.py` (columns "early" and
+    "re-asked" of "Lateness by slack", section "Trips against the control").
+    All 16 completed (exit 0, 2.1-3.0 min) and were fetched on 2026-12-09 (467M, `investigation.md` next to the runs).
+    The fetch only works while the Mac is awake: on battery with the lid closed, the shared ssh connection breaks
+    ("mux_client_request_session: read from master failed: Broken pipe") and `collect` hangs.
+  - Results of D (median loop of two repetitions, union of the estimated late intervals as mean of both):
+    - Loop: control pretrip-g120 33.1 s (mobsim-c 32.0), e5 26.8 (-19 %), e60 24.2 (-27 %); with delays 33.7 -> 28.0.
+      Against mobsim-c (other binary, but the control matches it): pretrip 20.2 -> 14.8 (e5), g600 25.5 -> 16.2, g0
+      68.2 -> 59.4. Speedup over sync (mobsim-b): 17.4 without versions (HEART paper 19.5), 11.3 at g = 120 (before
+      9.6), 12.5 with e60.
+    - Requests with slack 0 at g120: 2,570 -> 452 (e5) -> 138 (e60); early 5,406 / 5,395, of which re-asked 815 / 193.
+      Without versions (pretrip-e5) 1,163 slack 0 and 2,401 re-asked: there the routed arrival is often later than the
+      real one, and D' < D is always dropped.
+    - Late union at g120, split ad hoc by class of request (first repetitions, not in the script): control
+      slack 0 13.5 s, other 4.0 s; e5: re-asks with slack 0 (407) 3.4 s, early requests 0.7 s (1.6 % late), the
+      other requests 7.3 s (2.0 % late instead of 1.1 %). So the gain on slack 0 (about 9.8 s) is partly eaten by the
+      normal requests, which are more often late because the faster loop leaves less wall time between the version
+      (at D - g) and the departure. At g600 and without versions only 0.1 % of them are late.
+    - Trips against the control (pt trips, first repetitions): e5 differs in 0.0 % (+2.2 h, with delays +2.7 h), e60
+      in 0.1 % (+14.3 h, mean +1.3 s per pt trip).
+    - Still open: sim hour 0 takes 1.5-2.1 s with versions (pretrip-e5 0.34 s).
 - `~/scratch/rust-pt-routing` holds the older async-routing project. Its results are in
   `runs-svn/matsim-rust/async-routing-2026`.
 - Tools on the cluster: `uv` and `python3` (`~/scratch/miniforge3/bin`), `svn`, `rsync` 3.2.7, Slurm. Locally, `rsync`
