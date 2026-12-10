@@ -1,0 +1,32 @@
+# Mobsim investigation, part E: control of the warm-up of the routers (mobsim-e.toml) without it.
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml \
+#       submit experiments/mobsim-e-cold.toml --dry-run
+
+comment = """
+Control of mobsim-e for the warm-up of the routers: the variant pretrip-g120-e60 of mobsim-e (horizon 180 s, interval
+60 s, information delay 120 s, early requests with tolerance 60 s) with the same binary and router jar, but without
+--warmup-requests. The routers still read the DTDs from the jar. Two repetitions.
+Evaluation: src/main/python/scripts/mobsim_investigation.py with mobsim-e; the answer times of the routers over wall
+time and over the number of the answer.
+"""
+
+iterations = 1
+
+[time_limit]
+"1" = "00:20:00"
+
+[run_env]
+ROUTER_ARGS = "--request-log --timetable-log"
+
+[variants]
+pretrip-g120-e60 = ["--pretrip", "--interval", "60", "--information-delay", "120", "--early-requests", "60"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+repetitions = 2
+variant = ["pretrip-g120-e60"]

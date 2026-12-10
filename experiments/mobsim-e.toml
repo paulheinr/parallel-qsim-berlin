@@ -1,0 +1,59 @@
+# Mobsim investigation, part E: horizon = interval + information delay, tolerance of early answers in both directions,
+# warm-up of the routers.
+#
+#   uv run scripts/cluster/cluster.py --settings scripts/cluster/cluster-delays.toml \
+#       submit experiments/mobsim-e.toml --dry-run
+#
+# The binary has to be built from matsim-rust's branch ph/early-requests (src/main/rust/Cargo.toml) with the two-sided
+# tolerance, the router jar with --warmup-requests. The control without warm-up is mobsim-e-cold.toml.
+
+comment = """
+Part E of the mobsim investigation, three changes after mobsim-d:
+1. Horizon: the router cannot start before the snapshot of the departure D minus the information delay g, which ends
+   at most one interval before D - g, so a horizon of interval + g is always enough. --horizon is gone; --pretrip sets
+   it to --interval + --information-delay (here 60 + 120 = 180 s instead of 600 s). Without versions (--no-versions,
+   only for comparison) the same horizon.
+2. Early requests: the answer for the predicted departure D is also taken if the agent departs up to the tolerance
+   before D, at most g before it (an agent that departs before D - g would wait for a snapshot that the simulation
+   cannot complete; without versions the full tolerance). Tolerance 60 s instead of 5: the prediction is 5 s early
+   per transfer (the router takes transferWalkMargin off the walk between two pt legs), and without versions the
+   departures are about 28 s early (pt_arrival_shift = 30 in the simulation, not in the router's schedule).
+3. Routers: --warmup-requests 10000 routes requests between random stops on the routing threads before the port opens
+   (JIT), and the router reads the DTDs of its inputs from the jar (no internet on the compute nodes: three 5 s
+   timeouts per start before).
+Variants: pretrip-g120-e60 and its control pretrip-g120, pretrip-g600-e60, pretrip-g0-e60 (tolerance one-sided, since
+g = 0), nov-g120-e60 (without versions), delays-pretrip-g120-e60 and its control delays-pretrip-g120 (stop delays D01:
+probability 0.446, mean 180 s, seed 1). Otherwise as mobsim-d (rust with eight external pt routers, 24 threads each,
+Berlin v7.1, 1pct, 128 partitions on metis-minconn-const, scoring on, events off, one iteration, pt config with global
+sync, --request-log --timetable-log). Two repetitions.
+Evaluation: src/main/python/scripts/mobsim_investigation.py; the warm-up against mobsim-e-cold.
+"""
+
+iterations = 1
+
+[time_limit]
+"1" = "00:20:00"
+
+[run_env]
+ROUTER_ARGS = "--request-log --timetable-log --warmup-requests 10000"
+
+[variants]
+pretrip-g120-e60 = ["--pretrip", "--interval", "60", "--information-delay", "120", "--early-requests", "60"]
+pretrip-g120 = ["--pretrip", "--interval", "60", "--information-delay", "120"]
+pretrip-g600-e60 = ["--pretrip", "--interval", "60", "--information-delay", "600", "--early-requests", "60"]
+pretrip-g0-e60 = ["--pretrip", "--interval", "60", "--information-delay", "0", "--early-requests", "60"]
+nov-g120-e60 = ["--pretrip", "--no-versions", "--interval", "60", "--information-delay", "120", "--early-requests", "60"]
+delays-pretrip-g120-e60 = ["--pretrip", "--interval", "60", "--information-delay", "120",
+    "--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1", "--early-requests", "60"]
+delays-pretrip-g120 = ["--pretrip", "--interval", "60", "--information-delay", "120",
+    "--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1"]
+
+[[grid]]
+pct = [1]
+parts = [128]
+method = ["metis-minconn-const"]
+scoring = [true]
+events = [false]
+repetitions = 2
+variant = ["pretrip-g120-e60", "pretrip-g120", "pretrip-g600-e60", "pretrip-g0-e60", "nov-g120-e60",
+    "delays-pretrip-g120-e60", "delays-pretrip-g120"]
