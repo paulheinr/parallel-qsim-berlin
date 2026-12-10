@@ -40,35 +40,43 @@ struct Args {
     #[arg(long, default_value_t = 30)]
     pt_arrival_shift: u64,
     /// Addresses of external pt routers (e.g. "http://host:50051"), separated by spaces. With them, pt trips marked
-    /// with a preplanning horizon (see --horizon) are routed by these routers during the simulation (routing mode
+    /// with a preplanning horizon (see --pretrip) are routed by these routers during the simulation (routing mode
     /// ad-hoc). Without them, the run is the same as before. Started directly or by scripts/cluster/run-sim.sh.
-    #[arg(long, num_args = 1.., value_delimiter = ' ')]
+    /// Needs --interval and --information-delay.
+    #[arg(long, num_args = 1.., value_delimiter = ' ', requires_all = ["interval", "information_delay"])]
     router_ip: Vec<String>,
-    /// Preplanning horizon in seconds for every pt trip of the selected plans: the agent asks the router for the
-    /// trip this long before it departs. Only with --router-ip.
+    /// Every pt trip of the selected plans gets the preplanning horizon --interval + --information-delay: the agent
+    /// asks the router for the trip this long before it departs. The router cannot start earlier anyway: it routes on
+    /// the snapshot of the departure minus the information delay, which ends at most one interval before that. Without
+    /// it, no agent asks before its trips. Only with --router-ip.
     #[arg(long, requires = "router_ip")]
-    horizon: Option<u32>,
-    /// Interval of the timetable snapshots in seconds. With it, the simulation streams snapshots of the timetable to
-    /// the routers, pt trips are routed with a timetable version, and the departures carry out their stop delays.
-    /// Needs --information-delay, and only with --router-ip.
+    pretrip: bool,
+    /// Interval of the timetable snapshots in seconds. The simulation streams snapshots of the timetable to the
+    /// routers, pt trips are routed with a timetable version, and the departures carry out their stop delays. With
+    /// --no-versions, it only sets the preplanning horizon (see --pretrip). Needs --router-ip and --information-delay.
     #[arg(long, requires_all = ["router_ip", "information_delay"])]
     interval: Option<u64>,
     /// Time in seconds by which information about the timetable reaches the router. Needs --interval.
     #[arg(long, requires = "interval")]
     information_delay: Option<u64>,
+    /// The routers route on their own timetable, without snapshots of the simulation (for comparisons). --interval and
+    /// --information-delay then only set the preplanning horizon (see --pretrip).
+    #[arg(long, requires = "router_ip")]
+    no_versions: bool,
     /// pt passengers ask the routers in their vehicle for the rest of their trip when they will likely miss a planned
-    /// transfer, with the information delay of --information-delay. Only with --interval.
-    #[arg(long, requires = "interval")]
+    /// transfer, with the information delay of --information-delay. Not with --no-versions.
+    #[arg(long, requires = "interval", conflicts_with = "no_versions")]
     in_vehicle_rerouting: bool,
     /// Agents who will arrive at their next activity only after its wake-up (planned end minus the horizon) ask for
     /// the trip after it already when they leave the activity before. They take the answer if they actually depart
-    /// at most this many seconds after the predicted departure, otherwise they ask again (`EarlyRequests` of
-    /// matsim-rust). Needs --horizon.
-    #[arg(long, requires = "horizon")]
+    /// at most this many seconds after or before the predicted departure (before it at most --information-delay,
+    /// except with --no-versions), otherwise they ask again (`EarlyRequests` of matsim-rust). Needs --pretrip.
+    #[arg(long, requires = "pretrip")]
     early_requests: Option<u64>,
     /// Probability that a departure of the schedule is delayed at one stop (see --stop-delay-mean). The delays are
-    /// carried out only with --interval; needs --stop-delay-mean and --stop-delay-seed.
-    #[arg(long, requires_all = ["stop_delay_mean", "stop_delay_seed", "interval"])]
+    /// carried out with the timetable snapshots, so not with --no-versions; needs --stop-delay-mean and
+    /// --stop-delay-seed.
+    #[arg(long, requires_all = ["stop_delay_mean", "stop_delay_seed", "interval"], conflicts_with = "no_versions")]
     stop_delay_probability: Option<f64>,
     /// Mean in seconds of the exponentially distributed extra travel time on the section before the delayed stop.
     #[arg(long, requires_all = ["stop_delay_probability", "stop_delay_seed"])]
@@ -134,8 +142,10 @@ fn main() {
     ) {
         draw_stop_delays(&mut scenario.transit_schedule, probability, mean, seed);
     }
-    if let Some(horizon) = args.horizon {
-        add_preplanning_horizon(&mut scenario, horizon);
+    if args.pretrip {
+        // clap: --pretrip needs --router-ip, which needs --interval and --information-delay
+        let horizon = args.interval.unwrap() + args.information_delay.unwrap();
+        add_preplanning_horizon(&mut scenario, u32::try_from(horizon).expect("horizon too large"));
     }
 
     // create controller
@@ -147,16 +157,15 @@ fn main() {
         .travel_time_mode("freight", "truck");
     let mut snapshots = None;
     if !args.router_ip.is_empty() {
-        let timing = args
-            .interval
-            .zip(args.information_delay)
-            .map(|(interval, delay)| TimetableTiming {
-                interval: Duration::from_secs(interval),
-                information_delay: Duration::from_secs(delay),
-                in_vehicle_rerouting: args.in_vehicle_rerouting,
-            });
+        // clap: --router-ip needs --interval and --information-delay
+        let timing = (!args.no_versions).then(|| TimetableTiming {
+            interval: Duration::from_secs(args.interval.unwrap()),
+            information_delay: Duration::from_secs(args.information_delay.unwrap()),
+            in_vehicle_rerouting: args.in_vehicle_rerouting,
+        });
         let early_requests = args.early_requests.map(|tolerance| EarlyRequests {
             tolerance: Duration::from_secs(tolerance),
+            information_delay: timing.as_ref().map(|timing| timing.information_delay),
         });
         let (c, s) = with_external_routers(controller, args.router_ip, config, timing, early_requests);
         controller = c;

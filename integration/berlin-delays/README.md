@@ -9,10 +9,14 @@ Five runs (`run.sh`):
 | Run | Horizon | Delays | Compares |
 |---|---|---|---|
 | `base` | none (no requests, calibrated routes) | no | |
-| `base-pretrip` | 600 s | no | |
+| `base-pretrip` | 180 s | no | |
 | `delays` | none | yes | with `base`: effect of the delays on fixed plans |
-| `delays-pretrip` | 600 s | yes | with `base-pretrip`: the same with requests before the trip |
-| `delays-invehicle` | 600 s | yes, rerouting in the vehicle | with `delays-pretrip`: effect of rerouting in the vehicle |
+| `delays-pretrip` | 180 s | yes | with `base-pretrip`: the same with requests before the trip |
+| `delays-invehicle` | 180 s | yes, rerouting in the vehicle | with `delays-pretrip`: effect of rerouting in the vehicle |
+
+The horizon is the snapshot interval plus the information delay (`--pretrip`, 60 s + 120 s): the router cannot start
+earlier, because it routes on the snapshot of the departure minus the information delay. Until 2026-12-10 it was
+600 s (`--horizon 600`).
 
 `delays-invehicle` also measures the forecast limit for overdue departures (decision "measure first" in D02 of
 `docs/exogenous-pt-delays.md`). The delays are model D01 of the same document (probability 0.446, mean 180 s, seed 1),

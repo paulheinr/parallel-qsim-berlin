@@ -8,9 +8,10 @@
 #   ROUTER_JAR      newest parallel-qsim-berlin-1.0-*.jar in the repository root (./mvnw package)
 #   SIM_BIN         src/main/rust/target/release/berlin_iterations_v7 (cargo build --release in src/main/rust)
 #   ROUTER_THREADS  4
-#   HORIZON         600 (preplanning horizon of the pt trips in s; every pt trip is routed by the router)
 #   SIM_ARGS        more arguments of berlin_iterations_v7, e.g. "--set output.write_events=XML"
-# Output in output/integration/berlin/{sim,router}. The run ends with the simulation, which stops the router.
+# Every pt trip is routed by the router 180 s before it departs (--pretrip: --interval + --information-delay), on the
+# router's own timetable (--no-versions). Output in output/integration/berlin/{sim,router}. The run ends with the
+# simulation, which stops the router.
 
 disable_env_expansion: true
 
@@ -48,7 +49,8 @@ processes:
       fi
       exec "$SIM_BIN" --config input/v7.1/berlin-v7.1.1pct.pt.config.yml 8 \
         --set output.output_dir="$PWD/output/integration/berlin/sim" \
-        --router-ip http://localhost:50051 --horizon "${HORIZON:-600}" ${SIM_ARGS:-}
+        --router-ip http://localhost:50051 --interval 60 --information-delay 120 --no-versions --pretrip \
+        ${SIM_ARGS:-}
     depends_on:
       router:
         condition: process_healthy

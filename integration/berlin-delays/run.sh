@@ -4,8 +4,9 @@
 #   integration/berlin-delays/run.sh [RUN ...]      (default: the five runs of ALL)
 #
 # Runs: base, base-pretrip, delays, delays-pretrip, delays-invehicle (see README.md), and on request
-# base-pretrip-early and delays-pretrip-early: base-pretrip and delays-pretrip with --early-requests 5 (agents ask early
-# for the trip after a late arrival). They are sequential, because
+# base-pretrip-early and delays-pretrip-early: base-pretrip and delays-pretrip with --early-requests 60 (agents ask early
+# for the trip after a late arrival). The pretrip runs ask INTERVAL + INFORMATION_DELAY before the departure
+# (--pretrip). They are sequential, because
 # the router listens on port 50051, and take a few minutes each. A run whose output directory exists is refused;
 # nothing is deleted. process-compose shows its TUI, so run this in a terminal to follow the progress; without one, set
 # PC_DISABLE_TUI=true. The console output of each run is in output/integration/berlin-delays/<RUN>.log.
@@ -21,17 +22,16 @@ OUT=output/integration/berlin-delays
 ALL=(base base-pretrip delays delays-pretrip delays-invehicle)
 EXTRA=(base-pretrip-early delays-pretrip-early)
 
-run_settings() { # sets HORIZON and SIM_ARGS for the run $1
-  HORIZON=""
+run_settings() { # sets SIM_ARGS for the run $1
   SIM_ARGS=""
   case "$1" in
     base) ;;
-    base-pretrip) HORIZON=600 ;;
+    base-pretrip) SIM_ARGS="--pretrip" ;;
     delays) SIM_ARGS="$DELAYS" ;;
-    delays-pretrip) HORIZON=600; SIM_ARGS="$DELAYS" ;;
-    delays-invehicle) HORIZON=600; SIM_ARGS="$DELAYS --in-vehicle-rerouting" ;;
-    base-pretrip-early) HORIZON=600; SIM_ARGS="--early-requests 5" ;;
-    delays-pretrip-early) HORIZON=600; SIM_ARGS="$DELAYS --early-requests 5" ;;
+    delays-pretrip) SIM_ARGS="--pretrip $DELAYS" ;;
+    delays-invehicle) SIM_ARGS="--pretrip $DELAYS --in-vehicle-rerouting" ;;
+    base-pretrip-early) SIM_ARGS="--pretrip --early-requests 60" ;;
+    delays-pretrip-early) SIM_ARGS="--pretrip $DELAYS --early-requests 60" ;;
     *) echo "Unknown run '$1'. Usage: $0 [${ALL[*]} ${EXTRA[*]}]" >&2; exit 2 ;;
   esac
 }
@@ -58,15 +58,14 @@ done
 mkdir -p "$OUT"
 for r in "${RUNS[@]}"; do
   run_settings "$r"
-  echo "=== $r (horizon: ${HORIZON:-none}, sim args: ${SIM_ARGS:-none})"
+  echo "=== $r (sim args: ${SIM_ARGS:-none})"
   export RUN="$r" SIM_ARGS
-  if [ -n "$HORIZON" ]; then export HORIZON; else unset HORIZON; fi
   set +e
   process-compose --no-server up -f integration/berlin-delays/process-compose.yml
   status=$?
   set -e
   mv "$OUT/process-compose.log" "$OUT/$r.log"
-  unset RUN SIM_ARGS HORIZON
+  unset RUN SIM_ARGS
   if [ "$status" -ne 0 ]; then
     echo "Run $r failed (exit $status), see $OUT/$r.log." >&2
     exit 1

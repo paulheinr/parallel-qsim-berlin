@@ -12,9 +12,9 @@
 #   RUN                base (name of the output directory)
 #   INTERVAL           60 (interval of the timetable snapshots in s)
 #   INFORMATION_DELAY  120 (time in s by which the delays reach the router)
-#   HORIZON            not set: no routing requests, the pt trips keep their calibrated routes. If set (in s), every
-#                      pt trip is routed by the router that long before it departs.
-#   SIM_ARGS           more arguments of berlin_iterations_v7, e.g. "--in-vehicle-rerouting"
+#   SIM_ARGS           more arguments of berlin_iterations_v7. Without "--pretrip", there are no routing requests and
+#                      the pt trips keep their calibrated routes; with it, every pt trip is routed by the router
+#                      INTERVAL + INFORMATION_DELAY before it departs. E.g. "--pretrip --in-vehicle-rerouting".
 # Output in output/integration/berlin-delays/<RUN>/{sim,router}; the router writes requests.csv.gz. The console output
 # of both processes also goes to output/integration/berlin-delays/process-compose.log (overwritten by every start; the
 # directory must exist, run.sh creates it and moves the file to <RUN>.log). The run ends with the simulation, which
@@ -64,8 +64,7 @@ processes:
         --set output.output_dir="$PWD/output/integration/berlin-delays/${RUN:-base}/sim" \
         --set output.write_events=File --set controller.write_events_interval=1 \
         --router-ip http://localhost:50051 \
-        --interval "${INTERVAL:-60}" --information-delay "${INFORMATION_DELAY:-120}" \
-        ${HORIZON:+--horizon "$HORIZON"} ${SIM_ARGS:-}
+        --interval "${INTERVAL:-60}" --information-delay "${INFORMATION_DELAY:-120}" ${SIM_ARGS:-}
     depends_on:
       router:
         condition: process_healthy

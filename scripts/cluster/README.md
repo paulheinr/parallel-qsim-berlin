@@ -144,7 +144,6 @@ ROUTER_JAR = "./parallel-qsim-berlin-1.0-*.jar"     # newest match, copied to ro
 ROUTER_CONFIG = "./input/{version}/berlin-{version}-{pct}pct.pt.dsim.config.xml"  # with ./, so that it is resolved as a path
 ROUTER_THREADS = 192                                # optional, default: the CPUs of a router node
 ROUTER_MEMORY = "400g"                              # optional, maximum heap of a router
-HORIZON = 600                                       # optional: --horizon, preplanning horizon of the pt trips in s
 WORKER_THREADS = 4                                  # optional: computational_setup.adapter_worker_threads
 ROUTER_ARGS = "--request-log"                       # optional: extra arguments of every router (here the request log)
 ```
@@ -178,11 +177,11 @@ java -jar parallel-qsim-berlin-1.0-*.jar --config /path/to/router-config.xml --t
 
 # Terminal 2, from the repository root
 src/main/rust/target/debug/berlin_iterations_v7 --config /path/to/simulation.yml 8 \
-    --router-ip http://localhost:50051 --horizon 600
+    --router-ip http://localhost:50051 --interval 60 --information-delay 120 --pretrip
 ```
 
 The simulation ends the router with `Shutdown`. A prepared run directory also works with `run-sim.sh` and
-`EXTRA_ARGS=(--router-ip http://localhost:50051 --horizon 600)` in its `run.env`.
+`EXTRA_ARGS=(--router-ip http://localhost:50051 --interval 60 --information-delay 120 --pretrip)` in its `run.env`.
 
 Outlook (not built yet): to use Apptainer, put `apptainer exec --bind <dirs> <image.sif>` before the programs in the
 `srun` of `run-routing.sh` (on Lise after `module load apptainer/1.4.5`). Apptainer uses the network of the node, so ports

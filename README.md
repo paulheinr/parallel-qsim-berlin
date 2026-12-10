@@ -43,7 +43,7 @@ Locally, start the router above in one terminal and the simulation in another:
 
 ```shell
 src/main/rust/target/debug/berlin_iterations_v7 --config path/to/simulation.yml 8 \
-  --router-ip http://localhost:50051 --horizon 600
+  --router-ip http://localhost:50051 --interval 60 --information-delay 120 --pretrip
 ```
 
 The Rust client retries connections while the router initializes and sends `Shutdown` when the simulation ends.

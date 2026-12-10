@@ -27,9 +27,11 @@
 # - ROUTER_CONFIG, the MATSim config of the routers.
 # - optionally ROUTER_THREADS (default: the CPUs of a router node), ROUTER_MEMORY (maximum heap of a router, e.g.
 #   400g), ROUTER_DOMAIN (appended to the node names in the addresses, default ib.hlrn.de, i.e. InfiniBand on Lise;
-#   empty: the node names alone), HORIZON (--horizon: preplanning horizon of the pt trips in s), WORKER_THREADS
-#   (computational_setup.adapter_worker_threads: async worker threads of the routing adapter of the simulation) and
-#   ROUTER_ARGS (a string of extra arguments of every router, split into words, e.g. --request-log).
+#   empty: the node names alone), WORKER_THREADS (computational_setup.adapter_worker_threads: async worker threads of
+#   the routing adapter of the simulation) and ROUTER_ARGS (a string of extra arguments of every router, split into
+#   words, e.g. --request-log).
+# The simulation also needs --interval and --information-delay (with --pretrip, the pt trips are routed that long
+# before they depart), from the extra_args or variants of the experiment.
 #
 # Without Slurm, start the router and the simulation yourself, see "Runs with external pt routers" in
 # scripts/cluster/README.md.
@@ -123,9 +125,6 @@ if [[ -n ${SEED:-} ]]; then
 fi
 if [[ -n ${WORKER_THREADS:-} ]]; then
     CMD+=(--set "computational_setup.adapter_worker_threads=$WORKER_THREADS")
-fi
-if [[ -n ${HORIZON:-} ]]; then
-    CMD+=(--horizon "$HORIZON")
 fi
 CMD+=(${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
 
