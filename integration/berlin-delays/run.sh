@@ -11,7 +11,7 @@
 # nothing is deleted. process-compose shows its TUI, so run this in a terminal to follow the progress; without one, set
 # PC_DISABLE_TUI=true. The console output of each run is in output/integration/berlin-delays/<RUN>.log.
 #
-# Passed through to process-compose.yml: ROUTER_JAR, SIM_BIN, ROUTER_THREADS, INTERVAL, INFORMATION_DELAY.
+# Passed through to process-compose.yml: ROUTER_JAR, SIM_BIN, ROUTER_THREADS, ROUTER_ARGS, INTERVAL, INFORMATION_DELAY.
 # MATSim-Berlin jar for the trips tables: MATSIM_BERLIN_JAR, default the newest ../matsim-berlin/matsim-berlin-7.1-SNAPSHOT-*.jar.
 set -euo pipefail
 

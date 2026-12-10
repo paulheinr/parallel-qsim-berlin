@@ -12,6 +12,7 @@
 #   RUN                base (name of the output directory)
 #   INTERVAL           60 (interval of the timetable snapshots in s)
 #   INFORMATION_DELAY  120 (time in s by which the delays reach the router)
+#   ROUTER_ARGS        more arguments of the router, e.g. "--warmup-requests 10000"
 #   SIM_ARGS           more arguments of berlin_iterations_v7. Without "--pretrip", there are no routing requests and
 #                      the pt trips keep their calibrated routes; with it, every pt trip is routed by the router
 #                      INTERVAL + INFORMATION_DELAY before it departs. E.g. "--pretrip --in-vehicle-rerouting".
@@ -38,7 +39,8 @@ processes:
       fi
       exec java -Dmatsim.preferLocalDtds=true -jar "$ROUTER_JAR" \
         --config integration/berlin-delays/router-config.xml --request-log \
-        --threads "${ROUTER_THREADS:-4}" --port 50051 --output "output/integration/berlin-delays/${RUN:-base}/router"
+        --threads "${ROUTER_THREADS:-4}" --port 50051 --output "output/integration/berlin-delays/${RUN:-base}/router" \
+        ${ROUTER_ARGS:-}
     readiness_probe:
       exec:
         command: >-

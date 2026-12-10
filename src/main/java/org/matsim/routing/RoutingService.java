@@ -108,6 +108,18 @@ final class RoutingService extends RoutingServiceGrpc.RoutingServiceImplBase {
         router.get();
     }
 
+    /**
+     * Routes {@code request} on the transit schedule and builds and serializes its response, as {@link #getRoute} does
+     * for a request without timetable version, but sends nothing and writes nothing to the request log. For the
+     * warm-up of the JIT before the server starts ({@link RoutingServer}); runs in a thread with its router.
+     */
+    Response warmUp(Request request) {
+        Response response = toResponse(router.get().calcRoute(toRoutingRequest(request, null)), request);
+        // gRPC serializes the response when it sends it
+        response.toByteArray();
+        return response;
+    }
+
     @Override
     public void shutdown(Empty request, StreamObserver<Empty> responseObserver) {
         log.info("Received shutdown request");
