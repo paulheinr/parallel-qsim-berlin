@@ -23,9 +23,10 @@ Part E of the mobsim investigation, three changes after mobsim-d:
    timeouts per start before).
 Variants: pretrip-g120-e60 and its control pretrip-g120, pretrip-g600-e60, pretrip-g0-e60 (tolerance one-sided, since
 g = 0), nov-g120-e60 (without versions), delays-pretrip-g120-e60 and its control delays-pretrip-g120 (stop delays D01:
-probability 0.446, mean 180 s, seed 1). Otherwise as mobsim-d (rust with eight external pt routers, 24 threads each,
-Berlin v7.1, 1pct, 128 partitions on metis-minconn-const, scoring on, events off, one iteration, pt config with global
-sync, --request-log --timetable-log). Two repetitions.
+probability 0.446, mean 180 s, seed 1), and the same with rerouting in the vehicle (--in-vehicle-rerouting),
+delays-invehicle-g120-e60 and its control delays-invehicle-g120. Otherwise as mobsim-d (rust with eight external pt
+routers, 24 threads each, Berlin v7.1, 1pct, 128 partitions on metis-minconn-const, scoring on, events off, one
+iteration, pt config with global sync, --request-log --timetable-log). Two repetitions.
 Evaluation: src/main/python/scripts/mobsim_investigation.py; the warm-up against mobsim-e-cold.
 """
 
@@ -47,6 +48,11 @@ delays-pretrip-g120-e60 = ["--pretrip", "--interval", "60", "--information-delay
     "--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1", "--early-requests", "60"]
 delays-pretrip-g120 = ["--pretrip", "--interval", "60", "--information-delay", "120",
     "--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1"]
+delays-invehicle-g120-e60 = ["--pretrip", "--interval", "60", "--information-delay", "120",
+    "--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1", "--in-vehicle-rerouting",
+    "--early-requests", "60"]
+delays-invehicle-g120 = ["--pretrip", "--interval", "60", "--information-delay", "120",
+    "--stop-delay-probability", "0.446", "--stop-delay-mean", "180", "--stop-delay-seed", "1", "--in-vehicle-rerouting"]
 
 [[grid]]
 pct = [1]
@@ -56,4 +62,4 @@ scoring = [true]
 events = [false]
 repetitions = 2
 variant = ["pretrip-g120-e60", "pretrip-g120", "pretrip-g600-e60", "pretrip-g0-e60", "nov-g120-e60",
-    "delays-pretrip-g120-e60", "delays-pretrip-g120"]
+    "delays-pretrip-g120-e60", "delays-pretrip-g120", "delays-invehicle-g120-e60", "delays-invehicle-g120"]
