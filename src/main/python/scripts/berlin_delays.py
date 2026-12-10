@@ -2,7 +2,7 @@
 """Summary of the runs of integration/berlin-delays/run.sh (Berlin v7.1 1pct, iteration 0, pt delays, rerouting).
 
 Reads, for each run (base, base-pretrip, delays, delays-pretrip, delays-invehicle, and base-pretrip-early and
-delays-pretrip-early with --early-requests 5; missing runs and missing files are skipped), in one of two layouts:
+delays-pretrip-early with --early-requests; missing runs and missing files are skipped), in one of two layouts:
 
 - local, <root>/<RUN>/ with the simulation in sim/ and one request log router/requests.csv.gz,
 - cluster experiment, <dir>/runs/<run_id>/ with the simulation in output/ and one request log per router,
@@ -14,11 +14,13 @@ The files of a run:
 - <sim>/instrument/instrument_process_0.csv (wall time of the simulation loop, the span simulation::run of rank 0;
   run_mobsim_phase of the controller also includes the wait at the initial barrier until all routers are up),
 - the request logs of the router(s),
-- <sim>/output_events/events.<rank>.xml.zst (only delays-invehicle, streamed, only two event types).
+- <sim>/output_events/events.<rank>.xml.zst (only delays-invehicle, streamed, only two event types),
+- the console output, for the preplanning horizon of the run (see horizon_of).
 
 Writes <root>/summary.md (or <dir>/summary.md):
 
-1. per run: pt trips, travel time, wall time of the simulation loop, routing requests, those with slack 0, re-asked
+1. per run: pt trips, travel time, wall time of the simulation loop, preplanning horizon, routing requests, those
+   with slack 0, re-asked
    and early ones (see early_request_counts) and their durations; requests per hour,
 2. pairs of runs (delays vs base, delays-pretrip vs base-pretrip, delays-invehicle vs delays-pretrip, and each early
    run vs the run without early requests) per trip,
@@ -47,8 +49,8 @@ RUNS = ["base", "base-pretrip", "delays", "delays-pretrip", "delays-invehicle", 
         "delays-pretrip-early"]
 PAIRS = [("delays", "base"), ("delays-pretrip", "base-pretrip"), ("delays-invehicle", "delays-pretrip"),
          ("base-pretrip-early", "base-pretrip"), ("delays-pretrip-early", "delays-pretrip")]
-# The preplanning horizon in s of all runs with requests (run.sh, experiments/mobsim-*.toml).
-HORIZON = 600
+# Logged by berlin_iterations_v7 when it marks the pt trips (--horizon until 2026-12-10, then --pretrip).
+HORIZON_LINE = re.compile(r"with a preplanning horizon of (\d+) s")
 EVENT_TYPES = ("TransitDriverStarts", "VehicleDepartsAtFacility")
 ATTRIBUTE = re.compile(r'(\w+)="([^"]*)"')
 # ids stay strings, also where they look like numbers
@@ -109,6 +111,20 @@ def experiment_runs(experiment: Path) -> dict[str, Path]:
         else:
             print(f"skipping {params.parent.name}: unknown variant {variant!r}")
     return {n: runs[n] for n in RUNS if n in runs}
+
+
+def horizon_of(run: Path) -> float:
+    """Preplanning horizon in s of a run, from the line of berlin_iterations_v7 in its console output: slurm-*.log in
+    the cluster layout, <RUN>.log next to the run directory in the local one. NaN if there is none (no requests before
+    the trips, or no log)."""
+    logs = sorted(run.glob("slurm-*.log")) if (run / "params.json").exists() else [run.parent / f"{run.name}.log"]
+    for log in logs:
+        if log.exists():
+            with log.open(errors="replace") as lines:
+                for line in lines:
+                    if match := HORIZON_LINE.search(line):
+                        return float(match.group(1))
+    return np.nan
 
 
 def load_trips(run: Path) -> pd.DataFrame | None:
@@ -178,7 +194,7 @@ def read_events(run: Path) -> dict[str, pd.DataFrame] | None:
 
 # 1. per run
 
-def early_request_counts(requests: pd.DataFrame, horizon: float = HORIZON) -> tuple[int, int, int]:
+def early_request_counts(requests: pd.DataFrame, horizon: float) -> tuple[int, int, int]:
     """Counts (slack 0, re-asked, early) of the requests of a run for the early requests of matsim-rust
     (`--early-requests`):
 
@@ -187,7 +203,8 @@ def early_request_counts(requests: pd.DataFrame, horizon: float = HORIZON) -> tu
       minus the horizon, or later), or sent before the midpoint between departure_time and arrival of the previous
       request of the same person if that one ends where they start (a normal request goes out at the arrival at the
       earliest, an early one at the departure of the trip before). Early requests after a trip without a request and
-      with slack <= horizon are not found, so this is a lower bound,
+      with slack <= horizon are not found, so this is a lower bound. horizon is that of the run (horizon_of); with
+      NaN, only the second rule applies,
     - re-asked: early requests whose next request of the same person has the same from_link and to_link: the agent
       dropped the answer (it departed outside the tolerance) and asked again. Requests of the rerouting in the vehicle
       start at the transfer stop, so they do not pair with the request of their trip. Pairs of other requests with the
@@ -212,16 +229,17 @@ def run_table(runs: dict[str, Path], trips: dict, requests: dict) -> str:
         pt = trips[name][trips[name]["main_mode"] == "pt"]["trav"] if trips.get(name) is not None else None
         req = requests.get(name)
         row = [name, len(pt) if pt is not None else "", pt.mean() if pt is not None else "",
-               pt.median() if pt is not None else "", loop_seconds(run)]
+               pt.median() if pt is not None else "", loop_seconds(run), horizon_of(run)]
         if req is None or req.empty:
             row += [0 if req is not None else ""] + [""] * 16
         else:
-            row += [len(req), (req["status"] != "ok").sum(), *early_request_counts(req)]
+            row += [len(req), (req["status"] != "ok").sum(), *early_request_counts(req, horizon_of(run))]
             for column in ("routing_ms", "wait_ms", "total_ms"):
                 x = req[column]
                 row += [x.mean(), x.median(), x.quantile(0.95), x.max()]
         rows.append(row)
-    header = ["run", "pt trips", "mean pt trav [s]", "median pt trav [s]", "sim loop [s]", "requests", "failed",
+    header = ["run", "pt trips", "mean pt trav [s]", "median pt trav [s]", "sim loop [s]", "horizon [s]", "requests",
+              "failed",
               "slack 0", "re-asked", "early"]
     header += [f"{c} {s}" for c in ("routing", "wait", "total") for s in ("mean", "p50", "p95", "max")]
     text = table(header, rows)

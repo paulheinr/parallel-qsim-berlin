@@ -30,8 +30,8 @@ Runs are grouped by setting, the run id without the trailing `_r<n>`. Tables (mi
    threads before they were handled (start - arrival), and the most requests routed at the same time on one router,
 9. lateness by slack = departure_time - now: the union of the late intervals of all requests, of those with slack 0
    (sent at the departure itself, the horizon cannot move them earlier) and of those with slack > 0, and the early
-   requests of --early-requests (a lower bound) and how many of them were dropped and asked again (re-asked; see
-   berlin_delays.early_request_counts),
+   requests of --early-requests (a lower bound, with the horizon of the run from its Slurm log) and how many of them
+   were dropped and asked again (re-asked; see berlin_delays.early_request_counts),
 10. check of the lateness estimate in TRACE runs: the spans blocking_recv carry the request_uuid (the request_id of
     the request log), so each request has its measured blocking and its estimated lateness; compared per request and
     as unions,
@@ -54,7 +54,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from berlin_delays import (REQUEST_IDS, early_request_counts, fmt, load_requests, load_trips,
+from berlin_delays import (REQUEST_IDS, early_request_counts, fmt, horizon_of, load_requests, load_trips,
                            loop_seconds as loop_seconds_csv, request_logs, sim_dir, table)
 
 SIM_SECONDS = 129600  # 36 h
@@ -349,10 +349,11 @@ def slack_table(settings: dict[str, list[Path]]) -> str:
             req = requests_with_lateness(run)
             if req is None:
                 continue
-            _, re_asked, early = early_request_counts(req)
+            horizon = horizon_of(run)
+            _, re_asked, early = early_request_counts(req, horizon)
             req = req[req["lateness_ns"].notna()]
             zero = req["slack_s"] == 0
-            rows.append([run.name, name, loop_seconds(run), len(req), int(zero.sum()),
+            rows.append([run.name, name, loop_seconds(run), horizon, len(req), int(zero.sum()),
                          f"{(req.loc[zero, 'lateness_ns'] > 0).mean():.1%}" if zero.any() else "",
                          req.loc[zero, "routing_ms"].mean() if zero.any() else np.nan, early, re_asked,
                          late_union(req), late_union(req[zero]), late_union(req[~zero])])
@@ -363,7 +364,8 @@ def slack_table(settings: dict[str, list[Path]]) -> str:
             "cannot move the request earlier and any routing time is waiting. Early: requests of --early-requests "
             "(slack > horizon or after a routed trip, a lower bound), re-asked: those of them that the agent dropped "
             "and asked again. The unions use the clocks of the routers.\n\n"
-            + table(["run", "setting", "loop [s]", "requests", "slack 0", "slack 0 late", "slack 0 routing mean [ms]",
+            + table(["run", "setting", "loop [s]", "horizon [s]", "requests", "slack 0", "slack 0 late",
+                     "slack 0 routing mean [ms]",
                      "early", "re-asked", "late union [s]", "union slack 0 [s]", "union slack > 0 [s]"], rows))
 
 
