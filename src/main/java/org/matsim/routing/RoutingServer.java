@@ -206,8 +206,8 @@ public final class RoutingServer implements MATSimAppCommand {
 
     /**
      * Routes {@code n} requests without timetable version between random stop facilities of the transit schedule (fixed
-     * seed), departing between 5:00 and 22:00, on the routing threads of {@code executor}, so that the JIT has compiled
-     * the routing and the building of the responses before the first request of the simulation. Not warmed up: the
+     * seed), on the routing threads of {@code executor}, so that the JIT has compiled the routing and the building of
+     * the responses before the first request of the simulation. Not warmed up: the
      * transport of gRPC (Netty), which starts with the server, and the routing on a timetable version, which only the
      * timetable stream brings. A request that fails is counted, not thrown. Returns the number of failed requests.
      */
