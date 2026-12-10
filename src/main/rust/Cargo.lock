@@ -1277,7 +1277,7 @@ dependencies = [
 [[package]]
 name = "macros"
 version = "1.0.0"
-source = "git+https://github.com/matsim-vsp/matsim-rust?branch=ph%2Fearly-requests#21f3da26451a2169ae8106e90148d9d4f3c6a788"
+source = "git+https://github.com/matsim-vsp/matsim-rust?branch=ph%2Fearly-requests#e3e8fbcb8c65aae9a0fcd2ecb66a3294ac4c0d5b"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -1301,7 +1301,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 [[package]]
 name = "matsim-rust"
 version = "1.0.0"
-source = "git+https://github.com/matsim-vsp/matsim-rust?branch=ph%2Fearly-requests#21f3da26451a2169ae8106e90148d9d4f3c6a788"
+source = "git+https://github.com/matsim-vsp/matsim-rust?branch=ph%2Fearly-requests#e3e8fbcb8c65aae9a0fcd2ecb66a3294ac4c0d5b"
 dependencies = [
  "ahash",
  "arc-swap",
