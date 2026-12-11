@@ -728,7 +728,8 @@ Folgen:
   ein Szenarioparameter.
 - Der Vorlauf h ändert keine Ergebnisse mehr. Ein h kleiner als g kostet Wandzeit, weil der
   Router die Anfrage später als nötig bekommt; ein größeres h bringt nichts, weil die Anfrage im
-  Router auf ihren Snapshot wartet. h bleibt nur für Routing ohne Snapshots von Bedeutung.
+  Router auf ihren Snapshot wartet. h bleibt nur für Routing ohne Snapshots von Bedeutung. Seit
+  2026-12-10 ist h = Δ + g fest (`--pretrip`, siehe D05, „Vorlauf Δ + g“).
 - Ohne Wartezeit muss g / RTR die Latenz von Snapshot-Thread, Netz und Routing decken. Eine
   Anfrage auf versionierten Zeiten kostet allein etwa 6,4 ms (B6), bei RTR 50.000 rund 320 s
   Simulationszeit; g liegt damit eher bei Minuten als bei Sekunden. Ist g kleiner, wartet die
@@ -1245,6 +1246,59 @@ Auf Lise (`mobsim-d`, 128 Partitionen, acht Router, Median von zwei Wiederholung
 - Fahrten gegenüber der Kontrolle: tolerance 5 s ändert 0,0 % der pt-Fahrten (+2,2 h), 60 s 0,1 % (+14,3 h, im Mittel
   +1,3 s je pt-Fahrt).
 
+#### Vorlauf Δ + g und Toleranz in beide Richtungen (2026-12-10)
+
+Nach mobsim-d mit dem Nutzer entschieden, umgesetzt in matsim-rust e3e8fbcb (#368) und parallel-qsim-berlin 053e0f1,
+d1a99a7:
+
+- **Vorlauf:** Der Router beginnt nie vor der Version kΔ ≤ D − g, also reicht h = Δ + g. `--pretrip` setzt ihn,
+  `--horizon` entfällt. Ohne Versionen (`--no-versions`) gilt dasselbe h, nur zum Vergleich.
+- **Toleranz:** Die frühe Antwort gilt bei D − min(tolerance, g) ≤ D' ≤ D + tolerance, ohne Versionen bei
+  D − tolerance ≤ D'. Die Grenze g nach unten verhindert den Deadlock: Fährt der Agent vor der Version
+  ⌊(D − g)/Δ⌋Δ ab, auf der die Antwort beruht, müsste die Simulation auf einen Stand warten, den sie noch nicht
+  erreicht hat.
+- **Vorhersage:** Sie bleibt 5 s je Umstieg zu früh (`transferWalkMargin`). Statt sie zu korrigieren, ist die
+  Toleranz 60 s.
+- **Router:** Sie können vor dem Start n Anfragen zum Aufwärmen routen (`--warmup-requests`) und lesen die DTDs aus
+  dem Klassenpfad.
+
+Auf Lise (`mobsim-e`, 128 Partitionen, acht Router, Median von zwei Wiederholungen; Details in
+`scripts/cluster/CLAUDE.md`):
+
+| Lauf | h [s] | Schleife [s] | Slack 0 | früh | neu gefragt |
+| --- | --- | --- | --- | --- | --- |
+| pretrip-g120 (Kontrolle) | 180 | 33,0 | 2.570 | 0 | 0 |
+| pretrip-g120-e60 | 180 | 25,3 | 108 | 2.910 | 97 |
+| pretrip-g600-e60 | 660 | 12,8 | 109 | 5.972 | 147 |
+| pretrip-g0-e60 | 60 | 59,3 | 128 | 2.629 | 109 |
+| nov-g120-e60 (ohne Versionen) | 180 | 15,2 | 103 | 2.911 | 91 |
+| delays-pretrip-g120 (Kontrolle) | 180 | 33,9 | 2.583 | 0 | 0 |
+| delays-pretrip-g120-e60 | 180 | 26,6 | 241 | 2.912 | 246 |
+| delays-invehicle-g120 (Kontrolle) | 180 | 35,7 | 2.574 | 184 | 0 |
+| delays-invehicle-g120-e60 | 180 | 27,4 | 230 | 3.099 | 209 |
+
+„früh“ ist eine untere Schranke aus den Router-Logs. Beim Neurouting im Fahrzeug zählen dessen Anfragen mit, daher
+184 in der Kontrolle.
+
+- Die Anfragen mit Slack 0 kosten bei g = 120 noch 0,5–0,8 s statt 13–14 s. Die übrige Wartezeit (8,6 s) kommt von
+  normalen Anfragen, von denen 2,2 % zu spät kommen. Ihr Budget in Wandzeit ist (D − kΔ)/RTR mit D − kΔ zwischen g
+  und g + Δ. Bei RTR 5.000 sind das etwa 30 ms, gegen Routing p95 27 ms und Delta-Verzug p95 31 ms. Bei g = 120
+  bremst sich die schnellere Schleife so selbst. Bei g = 600 kommen nur 0,4–0,6 % zu spät, bei g = 0 8 %.
+- Gegenüber mobsim-d (h = 600, Toleranz nur nach oben) ändert sich die Schleife bei g = 120 und g = 0 kaum
+  (24,2 → 25,3 s, 59,4 → 59,3 s); g = 600 wird schneller (16,2 → 12,8 s, dort e5 statt e60). Gegenüber der synchronen
+  Kopplung ist das bei g = 120 der Faktor 12,0, ohne Versionen 17,0 (HEART-Paper 19,5).
+- Fahrten gegenüber der Kontrolle: 20 pt-Fahrten anders (+11 h), mit Verspätungen 59 (+2,8 h), mit Neurouting im
+  Fahrzeug 0,2 % (+1,6 h). Die +11 h sind fast ganz eine Fahrt (+8,3 h). Der Agent fährt 12 s nach D ab, die Route
+  für D steigt aber direkt nach dem Fußweg ein. Er verpasst den geplanten Bus, nimmt den nächsten 20 min später und
+  verpasst dann den letzten Anschluss des Abends. Eine nach D übernommene Antwort kann das erste Fahrzeug immer so
+  verpassen.
+- Das Warm-up bringt nichts: Die Schleife ist warm und kalt gleich, und die Routing-Zeiten über die Wandzeit und
+  über die Nummer der Antwort ebenso. Die langsamen Anfragen der ersten Sekunden sind die Morgenstunden 4–6, nicht
+  der JIT. Die lokalen DTDs verkürzen den Start der Router von 46 auf 16 s.
+- Sim-Stunde 0 (1,6–2,3 s mit Versionen, 0,2 s ohne) ist der Basisfahrplan: `IterationStart` erreicht die Router
+  1,65–2,29 s nach dem Start der Schleife, und die Anfragen von t = 0 kommen mit ihm. Das spräche für den
+  zurückgestellten Punkt, den Basisfahrplan vor der Schleife zu schicken.
+
 ### D06: Deterministische Antwortübernahme und Fehlerverhalten
 
 Auf ausdrücklichen Nutzerwunsch am 2026-11-13 vertagt. Die folgenden Vorschläge
@@ -1402,6 +1456,8 @@ Wichtige fachliche Testfälle:
 | 2026-12-02 | #367 (M4) gemergt. parallel-qsim-berlin nutzt matsim-rust `main` (`c7a5f223`; `Cargo.lock`, matsim-schemas 0.4.0): `berlin_iterations_v7` mit `PreplanningHorizonAgentSource::default()`, `pt-tutorial-dummy` vergleicht `sim/output_events`, die pt-delays-Szenarien verweisen nicht mehr auf Branches. Alle drei Szenarien gleich, Berlin 1pct mit dem alten Adapter Exit 0 (Mobsim etwa 44 s). Die Erweiterung von `berlin_iterations_v7` um Snapshots und Verspätungen bleibt für den zurückgestellten Berlin-Fall. | #367 gemergt, 8891788 |
 | 2026-12-02 | Grenze der Prognose bei überfälligen Ereignissen besprochen (D02, „Überfällige Ereignisse“). Der Nutzer stellt #366 zurück und entscheidet: erst messen, die Prognose bleibt vorerst unverändert; der Berlin-Fall soll die Häufigkeit zählen. Weg 2 (erwartete Restverspätung) gegebenenfalls zusammen mit M5. | D02 ergänzt |
 | 2026-12-07 | Anfragen mit Slack 0 (Ankunft nach dem geplanten Aktivitätsende, 4,3 % in mobsim-c) bremsen die Schleife mit globaler Synchronisation um 10–13 s. Der Nutzer wählt frühe Anfragen: beim Ende der Aktivität davor, mit vorhergesagter Abfahrt D aus `TimeInterpretation`, übernommen bei D ≤ D' ≤ D + tolerance (D05, „Frühe Anfragen“). Im selben PR nimmt die Teleportation wie MATSim zuerst die Reisezeit der Route. Die Berlin-Läufe will der Nutzer vor dem Merge, daher hängt parallel-qsim-berlin bis dahin am Branch. | matsim-vsp/matsim-rust#368 offen; cde5b4b; mobsim-d: Schleife bei g = 120 −19 % (5 s) bzw. −27 % (60 s) |
+| 2026-12-10 | Nach mobsim-d entscheidet der Nutzer: Vorlauf h = Δ + g (`--pretrip`, `--horizon` entfällt). Frühe Antworten gelten auch vor D, höchstens min(tolerance, g) davor. Die Vorhersage, die je Umstieg 5 s zu früh liegt, bleibt; stattdessen ist die Toleranz 60 s. Dazu ein Warm-up der Router und lokale DTDs. Den Basisfahrplan vor der Schleife stellt er zurück. | matsim-rust e3e8fbcb (#368), 053e0f1, d1a99a7, 18d3b47; D05 ergänzt |
+| 2026-12-11 | mobsim-e: Bei g = 120 ist die Schleife mit e60 25,3 s statt 33,0 s; Slack 0 kostet nur noch 0,5–0,8 s, der Rest sind normale Anfragen mit zu kleinem Budget (D − kΔ)/RTR. Das Warm-up bringt nichts, die lokalen DTDs kürzen den Start der Router von 46 auf 16 s. Sim-Stunde 0 ist der Basisfahrplan (1,6–2,3 s). Eine nach D übernommene Antwort kann das erste Fahrzeug verpassen (eine Fahrt +8,3 h). | Gemessen, noch nicht entschieden |
 
 ## Quellen im Projekt und Referenzen
 

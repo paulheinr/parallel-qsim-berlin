@@ -584,6 +584,57 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
     - Trips against the control (pt trips, first repetitions): e5 differs in 0.0 % (+2.2 h, with delays +2.7 h), e60
       in 0.1 % (+14.3 h, mean +1.3 s per pt trip).
     - Still open: sim hour 0 takes 1.5-2.1 s with versions (pretrip-e5 0.34 s).
+  - Part E (2026-12-10, the user asked for it):
+    - **Horizon:** `--horizon` is gone. `--pretrip` sets interval + g, and `--router-ip` needs `--interval` and
+      `--information-delay`. `--no-versions` routes without snapshots.
+    - **Early requests:** the tolerance holds in both directions, before D at most g (matsim-rust e3e8fbcb on
+      `ph/early-requests`, pushed).
+    - **Router:** `--warmup-requests <n>`, and `matsim.preferLocalDtds` is set by default.
+    - **Prediction:** not changed. It is 5 s early per transfer (`transferWalkMargin`); tolerance 60 s instead.
+  - Cluster repo at 34cc922, binary `39ee0de69717`, router jar `parallel-qsim-berlin-1.0-4dfdb6c.jar` (sha256
+    52d0c49260ea, built locally and copied).
+  - `mobsim-e` (`ROUTER_ARGS` with `--warmup-requests 10000`): 9 variants x 2 repetitions, 18 jobs
+    9753393-9753427 (odd numbers).
+    - pretrip-g120-e60 and its control pretrip-g120, pretrip-g600-e60, pretrip-g0-e60, nov-g120-e60.
+    - With the delays D01: delays-pretrip-g120-e60 and delays-invehicle-g120-e60, each with its control without
+      `-e60`.
+  - `mobsim-e-cold`: pretrip-g120-e60 without warm-up, jobs 9753429 and 9753431.
+  - Submitted on 2026-12-10, 20 min limit, output in `output/experiments/submit-mobsim-e{,-cold}.log`.
+  - Local: warm-up with 4 threads, 10,000 requests in 40.6 s and 1,000 in 4.3 s, all without failures. The user wants
+    local checks of at most 3 min, so only one run each:
+    - base-pretrip-early (h 180, e60): 108 requests with slack 0 (h600-e5: 452), 97 re-asked (815), version wait
+      mean 67 ms (546), loop 45.7 s (53.5).
+    - delays-invehicle-early (in-vehicle rerouting with early requests): 61,905 requests, none failed.
+    - The older local runs are in the gitignored `output/integration/berlin-delays/21f3da26/`.
+  - All 20 completed (exit 0, 1.9-2.7 min) and were fetched on 2026-12-11 (534M and 60M, `investigation.md` next to
+    the runs). Plots A and E of warm vs. cold (routing and send): gitignored
+    `output/cluster/plots-explore/10_warmup_{routing,send}_mobsim_e.png`, from a scratchpad script.
+  - Results of E (median loop of two repetitions):
+    - **Loop:** pretrip-g120 (control) 33.0 s, g120-e60 25.3 (-23 %; mobsim-d with h 600 and the one-sided tolerance
+      24.2), g600-e60 12.8 (11.1 and 14.4; mobsim-d g600-e5 16.2), g0-e60 59.3 (59.4), nov-g120-e60 15.2 (mobsim-d
+      without versions, h 600: 14.8). With delays: delays-pretrip 33.9 -> 26.6 (-21 %), delays-invehicle 35.7 -> 27.4
+      (-23 %). Speedup over sync-g120 (mobsim-b, 303 s) 12.0; without versions over sync (258 s) 17.0.
+    - **Lateness at g120-e60:** slack 0 108 (mobsim-d e60 138), early 2,910 (5,395, fewer because h = 180), re-asked
+      97 (193). Late union 9.3 s, of which slack 0 only 0.5-0.8 s (control 13-14 s). The rest are normal requests
+      (2.2 % late): their wall-time budget is (D - kΔ) / RTR with D - kΔ in [g, g + Δ), about 30 ms at RTR 5,000,
+      against routing p95 27 ms and delta delay p95 31 ms. So at g = 120 the faster loop limits itself; at g = 600
+      0.4-0.6 % are late (union 1.8-2.7 s), at g = 0 (h = 60) 8 % (28 s).
+    - **Trips against the control** (pt trips): g120-e60 20 differ (+11 h), delays-pretrip 59 (+2.8 h),
+      delays-invehicle 0.2 % (+1.6 h). Most of the +11 h is one trip, berlin_626a227f_4 (+8.3 h, the same in the
+      run with delays). It departs 12 s after D, but the route for D boards right after the walk to the stop, so the
+      agent misses the planned bus. It then takes the next one 20 min later and misses the last connection of the
+      evening. An answer adopted after D can always miss the first vehicle this way.
+    - **Warm-up:** no gain. Loop warm 25.4 / 25.2 s, cold 25.2 / 30.6 s. The slow cold run is slower already in the
+      almost empty sim hours 1-3, so that is the simulation node, not the routers. Routing times over wall time and
+      over the answer number are the same with and without warm-up. The slow routing in the first ~6 s are the
+      morning hours 4-6 (median 10-18 ms), not the JIT. Only the first answers of a router change: send p95 in the
+      first 2 s is 5-7 ms instead of 52 ms. The warm-up (10,000 requests) takes 16-19 s per router before it listens,
+      and the simulation waits about 17 s for it at the barrier.
+    - **Local DTDs:** routers listen 16 s after the start (mobsim-d 46 s), before the simulation reaches the barrier
+      (23 s).
+    - **Sim hour 0** (1.6-2.3 s with versions, 0.2 s without) is the base timetable: `IterationStart` (19,098 routes)
+      reaches six routers 1.65 s after the loop starts and the other two after 1.97 and 2.29 s; the requests of t = 0
+      arrive at the same time. That is point 4 (base timetable before the loop).
 - `~/scratch/rust-pt-routing` holds the older async-routing project. Its results are in
   `runs-svn/matsim-rust/async-routing-2026`.
 - Tools on the cluster: `uv` and `python3` (`~/scratch/miniforge3/bin`), `svn`, `rsync` 3.2.7, Slurm. Locally, `rsync`
