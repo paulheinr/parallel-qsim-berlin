@@ -37,9 +37,9 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
   Since 2026-12-07 (on `ph/timetable-updates`, cde5b4b), the dependency is the branch `ph/early-requests` of
   matsim-vsp/matsim-rust#368 (open; `Cargo.lock` pins 21f3da26), because the user wanted the runs with early requests
   before the merge. After the merge: remove `branch`, `cargo update -p matsim-rust`, rebuild locally and on the cluster.
-  Since 2026-12-11 the next step is the branch `ph/service-readiness` (on top of `ph/early-requests`): readiness
-  signals instead of the global barrier, see the runs with external routers in Workflow. Until it is pushed, the local
-  `Cargo.toml` has a temporary path dependency on `~/git/matsim-rust/matsim_rust` (not committed).
+  Since 2026-12-11 the dependency is the branch `ph/service-readiness` (on top of `ph/early-requests`, pushed, no PR
+  yet; `Cargo.lock` pins 960d35cd): readiness signals instead of the global barrier, see the runs with external
+  routers in Workflow. Not built on the cluster yet.
 - matsim-berlin on the cluster (`~/scratch/iterations-rust/matsim-berlin`): branch `ph/v7.1.1-dsim` at bd866a13 since
   2026-11-10, jar `matsim-berlin-7.1-SNAPSHOT-v7.1.1-3-gbd866a1.jar` (MATSim 2027.0-PR5260, `--scoring-config`,
   `TripsAndLegsCsvWriter`), built by the user with `./mvnw clean package -DskipTests`. The older jar of ff27314

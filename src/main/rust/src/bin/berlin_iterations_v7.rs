@@ -1,9 +1,7 @@
 use clap::Parser;
 use matsim_rust::external_services::routing::RoutingServiceAdapterFactory;
-use matsim_rust::external_services::routing::timetable_adapter::{
-    TimetableRoutingAdapterFactory, send_timetable_fn,
-};
-use matsim_rust::external_services::{AdapterHandleBuilder, AsyncExecutor, ExternalServiceType};
+use matsim_rust::external_services::routing::timetable_adapter::TimetableRoutingAdapterFactory;
+use matsim_rust::external_services::{AsyncExecutor, ExternalServiceType};
 use matsim_rust::simulation::agents::agent_logic::{EarlyRequests, InVehicleRerouting};
 use matsim_rust::simulation::config::{
     CommandLineArgs, CompressionType, Config, OverwriteFiles, StrategySetting,
@@ -22,7 +20,7 @@ use matsim_rust::simulation::scenario::population::PREPLANNING_HORIZON;
 use matsim_rust::simulation::scenario::transit::{TransitRouteStop, TransitSchedule};
 use matsim_rust::simulation::scenario::trip_structure_utils::{get_trip_spans_default, identify_main_mode};
 use rand::RngExt;
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::info;
 
@@ -205,25 +203,23 @@ fn with_external_routers(
     early_requests: Option<EarlyRequests>,
 ) -> (ControllerBuilder, Option<SnapshotThread>) {
     info!("Routing pt trips with the external routers at {addresses:?}.");
-    // the partitions plus the thread of the routing adapter
-    let barrier = Arc::new(Barrier::new(config.partitioning().num_parts as usize + 1));
-    let executor = AsyncExecutor::from_config(&config, barrier.clone());
+    let executor = AsyncExecutor::from_config(&config);
     let mut services = ExternalServices::default();
-    let (handle, shutdown, controller, snapshots) = match timing {
+    let (handle, controller, snapshots) = match timing {
         None => {
             let factory = RoutingServiceAdapterFactory::new(
                 addresses,
                 config.clone(),
                 executor.shutdown_handles(),
             );
-            let (handle, send, shutdown) = executor.spawn_thread("router", factory);
+            let (handle, send) = executor.spawn_thread("router", factory);
             services.insert(ExternalServiceType::Routing("pt".into()), send.into());
             let agent_source = PreplanningHorizonAgentSource {
                 in_vehicle_rerouting: None,
                 early_requests,
             };
             let controller = controller.agent_sources(vec![Arc::new(agent_source)]);
-            (handle, shutdown, controller, None)
+            (handle, controller, None)
         }
         Some(timing) => {
             let factory = TimetableRoutingAdapterFactory::new(
@@ -233,13 +229,12 @@ fn with_external_routers(
                 timing.interval,
                 timing.information_delay,
             );
-            let (handle, send, shutdown) = executor.spawn_thread("router", factory);
+            let (handle, send) = executor.spawn_thread("router", factory);
             services.insert(
                 ExternalServiceType::Routing("pt".into()),
                 send.clone().into(),
             );
-            let (extension, snapshots) =
-                timetable_snapshots(timing.interval, send_timetable_fn(send));
+            let (extension, snapshots) = timetable_snapshots(timing.interval, send);
             let agent_source = PreplanningHorizonAgentSource {
                 in_vehicle_rerouting: timing.in_vehicle_rerouting.then_some(InVehicleRerouting {
                     information_delay: timing.information_delay,
@@ -250,13 +245,12 @@ fn with_external_routers(
                 .agent_sources(vec![Arc::new(agent_source)])
                 .add_agent_source(StopDelayDriverAgentSource)
                 .extension(extension);
-            (handle, shutdown, controller, Some(snapshots))
+            (handle, controller, Some(snapshots))
         }
     };
     let controller = controller
         .external_services(services)
-        .global_barrier(barrier)
-        .adapter_handles(vec![AdapterHandleBuilder::default().shutdown_sender(shutdown).handle(handle).build().unwrap()]);
+        .adapter_handles(vec![handle]);
     (controller, snapshots)
 }
 
