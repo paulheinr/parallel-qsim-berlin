@@ -1299,6 +1299,38 @@ Auf Lise (`mobsim-e`, 128 Partitionen, acht Router, Median von zwei Wiederholung
   1,65–2,29 s nach dem Start der Schleife, und die Anfragen von t = 0 kommen mit ihm. Das spräche für den
   zurückgestellten Punkt, den Basisfahrplan vor der Schleife zu schicken.
 
+#### Basisfahrplan vor der Schleife, kein Warm-up (2026-12-11)
+
+Nach mobsim-e mit dem Nutzer entschieden, umgesetzt in matsim-rust `ph/service-readiness` (auf #368) und
+parallel-qsim-berlin:
+
+- **Warm-up:** wieder entfernt (`--warmup-requests`). Die lokalen DTDs bleiben.
+- **Bereitschaftssignale statt globaler Barriere:**
+  - **Bisher:** Der Adapter wartete nach dem Verbinden an der Barriere der Worker (`num_parts + 1`). Seinen Kanal las
+    er erst mit dem Start der Schleife, und so fiel der Basisfahrplan in die Messung.
+  - **Jetzt:** Er meldet „bereit“, sobald er verbunden ist, und liest seinen Kanal sofort. Der Controller wartet vor
+    der ersten Iteration auf alle Adapter.
+  - **Barriere:** Es gibt sie nur noch zwischen den Workern; ihre Größe kennt der Controller selbst. Der Vorschlag
+    einer zweiten Barriere ist damit verworfen, weil das Zählen beim Erzeugen fehleranfällig ist.
+  - **Fehlerfall:** Kann der Adapter nicht verbinden, scheitert der Lauf mit einer Meldung, statt bis zum Zeitlimit
+    zu hängen.
+- **Version 0 vor der Schleife:**
+  - `send_timetable_fn` kehrt bei `IterationStart` erst zurück, wenn die gRPC-Streams aller Router es übernommen
+    haben; dahinter wartet der `BeforeMobsim`-Listener.
+  - „Übernommen“ heißt: Die Daten liegen bei der HTTP/2-Verbindung. Eine Bestätigung des Routers selbst bräuchte eine
+    neue RPC. Der Router braucht danach etwa 8 ms bis „Snapshot 0 complete“ (Timetable-Log von mobsim-e).
+- **Lokal** (8 Partitionen, ein Router, base-pretrip-early):
+  - „Snapshot 0 complete“ kommt 0,18 s vor dem Start der Schleife, bisher 0,40 s danach.
+  - Sim-Stunde 0 dauert 0,08 s statt 0,46 s, die Fahrten sind identisch.
+- **Zurückgestellt:**
+  - **Fahrplan-Strom trennen:** den Strom vom Routing-Adapter trennen; die Anfragen trügen dann ihre Iteration
+    selbst.
+  - **Prüfung vor der Anfrage für den nächsten Trip:** nicht blind neu routen, wenn das geplante Fahrzeug höchstens
+    `tolerance` verspätet ist. Dem Agenten an der Aktivität fehlt dafür die Prognose; sie liegt nur im
+    Snapshot-Thread und bei den Routern.
+  - **Idee für später:** Der Snapshot-Thread gibt fertige Snapshots an die Partitionen. Der Agent prüft beim Wecken
+    die Verspätung seines geplanten Fahrzeugs am Zugangshalt im neuesten Snapshot, der mindestens g alt ist.
+
 ### D06: Deterministische Antwortübernahme und Fehlerverhalten
 
 Auf ausdrücklichen Nutzerwunsch am 2026-11-13 vertagt. Die folgenden Vorschläge
@@ -1458,6 +1490,7 @@ Wichtige fachliche Testfälle:
 | 2026-12-07 | Anfragen mit Slack 0 (Ankunft nach dem geplanten Aktivitätsende, 4,3 % in mobsim-c) bremsen die Schleife mit globaler Synchronisation um 10–13 s. Der Nutzer wählt frühe Anfragen: beim Ende der Aktivität davor, mit vorhergesagter Abfahrt D aus `TimeInterpretation`, übernommen bei D ≤ D' ≤ D + tolerance (D05, „Frühe Anfragen“). Im selben PR nimmt die Teleportation wie MATSim zuerst die Reisezeit der Route. Die Berlin-Läufe will der Nutzer vor dem Merge, daher hängt parallel-qsim-berlin bis dahin am Branch. | matsim-vsp/matsim-rust#368 offen; cde5b4b; mobsim-d: Schleife bei g = 120 −19 % (5 s) bzw. −27 % (60 s) |
 | 2026-12-10 | Nach mobsim-d entscheidet der Nutzer: Vorlauf h = Δ + g (`--pretrip`, `--horizon` entfällt). Frühe Antworten gelten auch vor D, höchstens min(tolerance, g) davor. Die Vorhersage, die je Umstieg 5 s zu früh liegt, bleibt; stattdessen ist die Toleranz 60 s. Dazu ein Warm-up der Router und lokale DTDs. Den Basisfahrplan vor der Schleife stellt er zurück. | matsim-rust e3e8fbcb (#368), 053e0f1, d1a99a7, 18d3b47; D05 ergänzt |
 | 2026-12-11 | mobsim-e: Bei g = 120 ist die Schleife mit e60 25,3 s statt 33,0 s; Slack 0 kostet nur noch 0,5–0,8 s, der Rest sind normale Anfragen mit zu kleinem Budget (D − kΔ)/RTR. Das Warm-up bringt nichts, die lokalen DTDs kürzen den Start der Router von 46 auf 16 s. Sim-Stunde 0 ist der Basisfahrplan (1,6–2,3 s). Eine nach D übernommene Antwort kann das erste Fahrzeug verpassen (eine Fahrt +8,3 h). | Gemessen, noch nicht entschieden |
+| 2026-12-11 | Nach mobsim-e entscheidet der Nutzer: Das Warm-up kommt wieder raus, und der Basisfahrplan soll nicht in die gemessene Schleife fallen. Statt einer zweiten Barriere (das Zählen beim Erzeugen ist fehleranfällig) gibt es Bereitschaftssignale. Der Adapter meldet „verbunden“ und liest seinen Kanal sofort. Der Controller wartet vor der ersten Iteration, und `IterationStart` wartet auf die gRPC-Streams aller Router. Zurückgestellt sind die Trennung des Fahrplan-Stroms und die Prüfung vor der Anfrage für den nächsten Trip (dem Agenten fehlt die Prognose). | D05, „Basisfahrplan vor der Schleife“; matsim-rust `ph/service-readiness` |
 
 ## Quellen im Projekt und Referenzen
 

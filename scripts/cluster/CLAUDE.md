@@ -37,6 +37,9 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
   Since 2026-12-07 (on `ph/timetable-updates`, cde5b4b), the dependency is the branch `ph/early-requests` of
   matsim-vsp/matsim-rust#368 (open; `Cargo.lock` pins 21f3da26), because the user wanted the runs with early requests
   before the merge. After the merge: remove `branch`, `cargo update -p matsim-rust`, rebuild locally and on the cluster.
+  Since 2026-12-11 the next step is the branch `ph/service-readiness` (on top of `ph/early-requests`): readiness
+  signals instead of the global barrier, see the runs with external routers in Workflow. Until it is pushed, the local
+  `Cargo.toml` has a temporary path dependency on `~/git/matsim-rust/matsim_rust` (not committed).
 - matsim-berlin on the cluster (`~/scratch/iterations-rust/matsim-berlin`): branch `ph/v7.1.1-dsim` at bd866a13 since
   2026-11-10, jar `matsim-berlin-7.1-SNAPSHOT-v7.1.1-3-gbd866a1.jar` (MATSim 2027.0-PR5260, `--scoring-config`,
   `TripsAndLegsCsvWriter`), built by the user with `./mvnw clean package -DskipTests`. The older jar of ff27314
@@ -635,6 +638,18 @@ Notes for Claude. Facts were checked on 2026-10-15; re-check anything that looks
     - **Sim hour 0** (1.6-2.3 s with versions, 0.2 s without) is the base timetable: `IterationStart` (19,098 routes)
       reaches six routers 1.65 s after the loop starts and the other two after 1.97 and 2.29 s; the requests of t = 0
       arrive at the same time. That is point 4 (base timetable before the loop).
+  - Part F (2026-12-11, the user asked for it):
+    - **Warm-up:** removed again from the router (`--warmup-requests`); `matsim.preferLocalDtds` stays.
+    - **Readiness signals:** they replace the global barrier (matsim-rust `ph/service-readiness`, see the runs with
+      external routers in Workflow), so the base timetable is at the routers before the loop.
+    - **Local check:** `integration/berlin-delays/run.sh base-pretrip-early`; the old run of e3e8fbcb is in the
+      gitignored `output/integration/berlin-delays/e3e8fbcb/`.
+      - "Snapshot 0 complete" comes 0.18 s before "Starting #0" (before: 0.40 s after).
+      - Sim hour 0 takes 0.08 s instead of 0.46 s, and the trips are identical (sha256 of the sorted trips).
+      - The loop took 49.5 s instead of 45.7 s, but routing (mean 3.03 instead of 2.76 ms) and hour 5 were 8-10 %
+        slower too, so the Mac was slower in that run (one run each).
+      - The three integration scenarios give the same events.
+    - **Cluster:** not measured there yet.
 - `~/scratch/rust-pt-routing` holds the older async-routing project. Its results are in
   `runs-svn/matsim-rust/async-routing-2026`.
 - Tools on the cluster: `uv` and `python3` (`~/scratch/miniforge3/bin`), `svn`, `rsync` 3.2.7, Slurm. Locally, `rsync`
@@ -685,10 +700,18 @@ The details are in [README.md](README.md).
   kept there but not run (it failed in `prepare_for_mobsim`: "No routing module found for mode pt", not
   investigated). `integration/pt-tutorial-dummy/slurm.sh` runs that scenario as a hetjob on Lise (needs `sbatch
   --export=...`, since Lise sets `SBATCH_EXPORT=none`).
-  - The global barrier of the controller (num_parts + 1 with one adapter) stays: the user wants it so that waiting
-    for the routers is not part of the measured mobsim time. Known risk: if the adapter cannot connect within
-    `retry_time_seconds`, its thread panics before the barrier and the mobsim workers wait forever (until the time
-    limit). `retry_time_seconds` can only be set in the config file, `--set` has no handler for it.
+  - Waiting for the routers must not be part of the measured mobsim time (the user wants that).
+    - **Up to mobsim-e:** a global barrier of the controller with `num_parts + 1` (one adapter) did this. The adapter
+      read its channel only after the barrier, so the base timetable went out when the loop started. If the adapter
+      could not connect, the workers waited until the time limit.
+    - **Since matsim-rust `ph/service-readiness` (2026-12-11):**
+      - The adapter signals readiness once it is connected and reads its channel at once.
+      - `Controller::run` waits for all adapters before the first iteration, so this wait is in no phase.
+      - The barrier is only between the workers, created by the controller.
+      - At `IterationStart`, `send_timetable_fn` returns only once the gRPC streams of all routers have taken it.
+      - If the adapter cannot connect within `retry_time_seconds`, the run fails with "adapter router stopped before
+        it was ready".
+    - `retry_time_seconds` can only be set in the config file; `--set` has no handler for it.
 - DSim `runtimes-*/tasks.csv` (about 23 MB per run) is not fetched by default. Add it with `extra_files` in `[fetch]`
   only if the user wants it in svn.
 
