@@ -23,10 +23,6 @@ import org.matsim.core.controler.OutputDirectoryHierarchy;
 import org.matsim.core.controler.corelisteners.ControlerDefaultCoreListenersModule;
 import org.matsim.core.scenario.ScenarioByInstanceModule;
 import org.matsim.core.scenario.ScenarioUtils;
-import org.matsim.pt.transitSchedule.api.TransitSchedule;
-import org.matsim.pt.transitSchedule.api.TransitStopFacility;
-import org.matsim.schemas.io.types.Coordinate;
-import org.matsim.schemas.services.routing.v1.Request;
 import org.matsim.schemas.services.routing.v1.RoutingServiceGrpc;
 import org.matsim.schemas.services.routing.v1.TimetableServiceGrpc;
 import picocli.CommandLine.Command;
@@ -39,7 +35,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.Random;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -81,11 +76,6 @@ public final class RoutingServer implements MATSimAppCommand {
             + "<output>/timetable.csv.gz.")
     private boolean timetableLog;
 
-    @Option(names = "--warmup-requests", defaultValue = "0", description = "Before the port opens, route this many requests "
-            + "between random stops of the transit schedule on the routing threads, so that the JIT has compiled the routing "
-            + "before the first request of the simulation. They are not in the request log (default: ${DEFAULT-VALUE}).")
-    private int warmupRequests;
-
     static final String REQUEST_LOG_FILE = "requests.csv.gz";
     static final String TIMETABLE_LOG_FILE = "timetable.csv.gz";
 
@@ -94,12 +84,6 @@ public final class RoutingServer implements MATSimAppCommand {
      * files from the MATSim jar instead of the internet.
      */
     private static final String PREFER_LOCAL_DTDS = "matsim.preferLocalDtds";
-    /**
-     * Seed and departure times (s) of the warm-up requests.
-     */
-    private static final long WARMUP_SEED = 4711;
-    private static final int WARMUP_FIRST_DEPARTURE = 5 * RoutingUtils.SECONDS_PER_HOUR;
-    private static final int WARMUP_LAST_DEPARTURE = 22 * RoutingUtils.SECONDS_PER_HOUR;
 
     public static void main(String[] args) {
         new RoutingServer().execute(args);
@@ -116,7 +100,7 @@ public final class RoutingServer implements MATSimAppCommand {
 
         RequestLog requests = requestLog ? RequestLog.open(output.resolve(REQUEST_LOG_FILE)) : RequestLog.OFF;
         TimetableLog timetable = timetableLog ? TimetableLog.open(output.resolve(TIMETABLE_LOG_FILE)) : TimetableLog.OFF;
-        Running router = start(matsimConfig, new InetSocketAddress(port), threads, requests, timetable, warmupRequests);
+        Running router = start(matsimConfig, new InetSocketAddress(port), threads, requests, timetable);
         Runtime.getRuntime().addShutdownHook(new Thread(router::stop, "router-jvm-shutdown"));
         router.awaitTermination();
         log.info("Router stopped");
@@ -167,22 +151,10 @@ public final class RoutingServer implements MATSimAppCommand {
      */
     static Running start(Config config, InetSocketAddress address, int threads, RequestLog requestLog, TimetableLog timetableLog)
             throws IOException, InterruptedException, ExecutionException {
-        return start(config, address, threads, requestLog, timetableLog, 0);
-    }
-
-    /**
-     * Like {@link #start(Config, InetSocketAddress, int, RequestLog, TimetableLog)}, with {@code warmupRequests}
-     * requests before the server starts, see {@link #warmUp}.
-     */
-    static Running start(Config config, InetSocketAddress address, int threads, RequestLog requestLog, TimetableLog timetableLog,
-                         int warmupRequests) throws IOException, InterruptedException, ExecutionException {
         AtomicReference<Running> running = new AtomicReference<>();
         Services services = createServices(config, () -> running.get().stop(), requestLog, timetableLog);
         ExecutorService executor = createExecutor(services.routing(), threads);
         services.routing().useRoutingExecutor(executor);
-        if (warmupRequests > 0) {
-            warmUp(services, executor, warmupRequests);
-        }
         HealthStatusManager health = new HealthStatusManager();
 
         ServerBuilder<?> builder = NettyServerBuilder.forAddress(address)
@@ -205,64 +177,10 @@ public final class RoutingServer implements MATSimAppCommand {
     }
 
     /**
-     * Routes {@code n} requests without timetable version between random stop facilities of the transit schedule (fixed
-     * seed), on the routing threads of {@code executor}, so that the JIT has compiled the routing and the building of
-     * the responses before the first request of the simulation. Not warmed up: the
-     * transport of gRPC (Netty), which starts with the server, and the routing on a timetable version, which only the
-     * timetable stream brings. A request that fails is counted, not thrown. Returns the number of failed requests.
-     */
-    static int warmUp(Services services, ExecutorService executor, int n) throws InterruptedException, ExecutionException {
-        List<TransitStopFacility> stops = services.schedule().getFacilities().values().stream()
-                .filter(stop -> stop.getLinkId() != null)
-                .toList();
-        if (stops.isEmpty()) {
-            log.warn("Warm-up skipped: the transit schedule has no stops with a link");
-            return 0;
-        }
-        log.info("Warm-up: routing {} requests", n);
-        Random random = new Random(WARMUP_SEED);
-        long start = System.nanoTime();
-        List<Future<Boolean>> results = new ArrayList<>(n);
-        for (int i = 0; i < n; i++) {
-            Request request = warmupRequest(stops.get(random.nextInt(stops.size())), stops.get(random.nextInt(stops.size())),
-                    WARMUP_FIRST_DEPARTURE + random.nextInt(WARMUP_LAST_DEPARTURE - WARMUP_FIRST_DEPARTURE));
-            results.add(executor.submit(() -> {
-                try {
-                    services.routing().warmUp(request);
-                    return true;
-                } catch (RuntimeException e) {
-                    log.debug("Warm-up request failed", e);
-                    return false;
-                }
-            }));
-        }
-        int failed = 0;
-        for (Future<Boolean> result : results) {
-            failed += result.get() ? 0 : 1;
-        }
-        log.info("Warm-up: {} requests in {} s, {} failed", n, String.format("%.1f", (System.nanoTime() - start) / 1e9), failed);
-        return failed;
-    }
-
-    private static Request warmupRequest(TransitStopFacility from, TransitStopFacility to, int departure) {
-        return Request.newBuilder()
-                .setPersonId("warmup")
-                .setFromLinkId(from.getLinkId().toString())
-                .setFrom(Coordinate.newBuilder().setX(from.getCoord().getX()).setY(from.getCoord().getY()))
-                .setToLinkId(to.getLinkId().toString())
-                .setTo(Coordinate.newBuilder().setX(to.getCoord().getX()).setY(to.getCoord().getY()))
-                .setMode(RoutingUtils.ROUTING_MODE)
-                .setDepartureTimeNs(departure * RoutingUtils.NANOS_PER_SECOND)
-                .setNowNs(departure * RoutingUtils.NANOS_PER_SECOND)
-                .build();
-    }
-
-    /**
      * The gRPC services of a router: the routing service, and with timetable updates the receiver of the timetable
-     * stream. Both share only the {@link TimetableVersions}. {@code schedule} is the transit schedule of the scenario,
-     * for the warm-up.
+     * stream. Both share only the {@link TimetableVersions}.
      */
-    record Services(RoutingService routing, Optional<TimetableUpdateService> timetable, TransitSchedule schedule) {
+    record Services(RoutingService routing, Optional<TimetableUpdateService> timetable) {
     }
 
     /**
@@ -294,7 +212,7 @@ public final class RoutingServer implements MATSimAppCommand {
         }
         log.info("Timetable updates are {}", versions == null ? "off" : "on");
         return new Services(new RoutingService(injector, versions, onShutdown, requestLog),
-                versions == null ? Optional.empty() : Optional.of(new TimetableUpdateService(versions)), scenario.getTransitSchedule());
+                versions == null ? Optional.empty() : Optional.of(new TimetableUpdateService(versions)));
     }
 
     /**
